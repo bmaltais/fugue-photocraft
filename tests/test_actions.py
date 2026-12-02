@@ -20,9 +20,18 @@ def row(**kwargs):
     return {**base, **kwargs}
 
 
+MARGIN = {"name": "repaint_margin", "choices": [], "default": "0", "range": {"min": 0, "max": 50}, "advanced": True}
+
 CONTRACT = [
-    row(name="fill", fugue_action="generative-fill", selection="required", prompt="required", count={"max": 4}),
-    row(name="remove", fugue_action="remove", selection="required", prompt="none"),
+    row(
+        name="fill",
+        fugue_action="generative-fill",
+        selection="required",
+        prompt="required",
+        count={"max": 4},
+        inputs=[MARGIN],
+    ),
+    row(name="remove", fugue_action="remove", selection="required", prompt="none", inputs=[MARGIN]),
     row(
         name="expand",
         fugue_action="expand",
@@ -331,7 +340,32 @@ def test_an_unknown_input_is_refused_and_says_what_there_is(env, world, capsys):
     assert code == 1 and events[-1]["reason"] == 'Expand has no input "width". Its inputs are side, amount.'
     world.server.docs[0]["selection"] = SELECTION
     code, events = run(capsys, "remove", "--input", "x=1")
-    assert code == 1 and events[-1]["reason"] == 'Remove has no input "x". Remove takes no inputs.'
+    assert code == 1 and events[-1]["reason"] == 'Remove has no input "x". Its inputs are repaint_margin.'
+
+
+def test_a_repaint_margin_reaches_fugue_as_its_input_and_the_default_is_not_sent(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    for argv in (
+        ("fill", "--prompt", "a fern", "--input", "repaint_margin=20"),
+        ("fill", "--prompt", "a fern", "--input", "repaint_margin=0"),
+        ("remove", "--input", "repaint_margin=7"),
+    ):
+        assert run(capsys, *argv)[0] == 0
+    acts = [call for call in calls_of(env) if call[:2] == ["canvas", "act"]]
+    sets = [call[call.index("--set") + 1] if "--set" in call else None for call in acts]
+    assert sets == ["repaint_margin=20", None, "repaint_margin=7"]
+
+
+def test_a_repaint_margin_is_a_whole_number_from_0_to_50(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    for value in ("51", "-1", "2.5", "x", ""):
+        code, events = run(capsys, "fill", "--prompt", "a fern", "--input", f"repaint_margin={value}")
+        assert code == 1 and events[-1]["reason"] == (
+            f'Repaint_margin must be a whole number from 0 to 50, not "{value}".'
+        )
+    assert calls_of(env) == []
 
 
 def test_a_missing_required_prompt_is_refused(env, world, capsys):

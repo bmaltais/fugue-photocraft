@@ -41,9 +41,17 @@ class Input:
     # values. `choices` stays what the default value offers, so a program that ignores this still sends a valid one.
     follows: str = ""
     choices_by: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # A whole number from `low` to `high` instead of a choice (Repaint margin, in percent); `choices` is then empty.
+    # Only a value other than the default reaches Fugue, so a Fugue without the input is untouched at the default.
+    bounds: tuple[int, int] | None = None
+    advanced: bool = False  # for a program: shown apart from the everyday inputs (the panel's Advanced fold)
 
     def as_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "choices": list(self.choices), "default": self.default}
+        if self.bounds:
+            out["range"] = {"min": self.bounds[0], "max": self.bounds[1]}
+        if self.advanced:
+            out["advanced"] = True
         if self.fugue_actions:
             out["fugue_actions"] = dict(self.fugue_actions)
         if self.follows:
@@ -54,7 +62,21 @@ class Input:
         """The choices that stand with the values of the other inputs."""
         return self.choices_by.get(values.get(self.follows, ""), self.choices) if self.follows else self.choices
 
+    def problem_with(self, value: str, values: Mapping[str, str]) -> str | None:
+        """Why `value` is not one this input takes, in words, or None."""
+        if self.bounds:
+            low, high = self.bounds
+            if value.isascii() and value.isdigit() and low <= int(value) <= high:
+                return None
+            return f'{self.name.capitalize()} must be a whole number from {low} to {high}, not "{value}".'
+        choices = self.choices_given(values)
+        if value not in choices:
+            return f'{self.name.capitalize()} must be one of {", ".join(choices)}, not "{value}".'
+        return None
+
     def fugue_args(self, value: str) -> list[str]:
+        if self.bounds and int(value) == int(self.default):
+            return []  # the default changes nothing: Fugue is not told
         return [part.format(value.removesuffix(self.strip)) for part in self.fugue]
 
 
@@ -112,10 +134,8 @@ class Action:
                 return f'{self.name.capitalize()} has no input "{name}". {has}'
         values = self.values(params)
         for name, value in (params.inputs or {}).items():
-            item = known[name]
-            choices = item.choices_given(values)
-            if value not in choices:
-                return f'{item.name.capitalize()} must be one of {", ".join(choices)}, not "{value}".'
+            if problem := known[name].problem_with(value, values):
+                return problem
         return None
 
     def action_for(self, params: Params) -> str:
@@ -147,6 +167,10 @@ class Action:
         return self.document_name.format(name=name, **self.values(params))
 
 
+REPAINT_MARGIN = Input(
+    "repaint_margin", (), "0", ("--set", "repaint_margin={}"), bounds=(0, 50), advanced=True
+)  # percent of the selection's larger side the mask grows by; the input of the Generative fill and Remove actions
+
 ACTIONS: dict[str, Action] = {
     action.name: action
     for action in (
@@ -157,10 +181,13 @@ ACTIONS: dict[str, Action] = {
             prompt=REQUIRED,
             seed=True,
             result="layer",
+            inputs=(REPAINT_MARGIN,),
             count_max=4,
             group="Generative Fill",
         ),
-        Action("remove", "remove", selection=REQUIRED, prompt=NONE, seed=True, result="layer"),
+        Action(
+            "remove", "remove", selection=REQUIRED, prompt=NONE, seed=True, result="layer", inputs=(REPAINT_MARGIN,)
+        ),
         Action(
             "expand",
             "expand",

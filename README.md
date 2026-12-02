@@ -40,13 +40,14 @@ Both routes authenticate by challenge: the control token is never sent, and the 
 
 | Action | Selection | Prompt | Inputs (default first) | What comes back |
 | --- | --- | --- | --- | --- |
-| `fill` | required | required | | one masked layer; `--count 2` to `4`: that many, in one group |
-| `remove` | required | no | | one masked layer, the selection filled from its surroundings |
+| `fill` | required | required | `repaint_margin` 0 to 50 | one masked layer; `--count 2` to `4`: that many, in one group |
+| `remove` | required | no | `repaint_margin` 0 to 50 | one masked layer, the selection filled from its surroundings |
 | `expand` | ignored | optional | `side` right, left, top, bottom; `amount` 25%, 50% | the picture grows on that side; the new area and its seam are one new layer |
 | `upscale` | ignored | no | `method` fast, best; `scale` 2x, 4x (fast) or 2x, 3x (best) | a new document, "NAME (upscaled 2x)"; the original is untouched |
 | `cutout` | optional | no | | one masked layer: Fugue's Remove Background on the selection, or on the whole picture without one |
 
 - `--count N` (`fill` only, 1 to 4, default 1) makes N variations in one job: see [Variations](#variations). `actions --json` says which rows take it: such a row has `"count": {"max": 4}`, the others have no `count` key. A count the row does not take is refused in words.
+- `--input repaint_margin=N` (`fill` and `remove`, a whole number 0 to 50, default 0) is Fugue's Repaint margin: how far the mask grows round the selection, in percent of its larger side (OpenFill's `grow_percent`; needs Fugue's Canvas Region 1.5.0). It is `--set repaint_margin=N` of `fugue canvas act`, and 0 sends nothing, so an older Fugue is unaffected. Another value is refused in words.
 - A selection that an action ignores is left alone. A prompt or a seed given to an action that takes none is ignored.
 - **One undo.** Fill, Remove and Cutout add one history step. Expand is also one step: the canvas resize and the layer paste share a `coalesce` key, which PhotoCraft joins into one step, and if PhotoCraft ever kept them as two, the companion undoes both and fails rather than leave two steps. One undo restores the size, the layers and the selection. Upscale changes nothing in the original.
 - Only a selection bounds the hand-over (the selection plus 256 px); Expand, Upscale and a whole-picture Cutout hand over the whole picture.
@@ -61,6 +62,8 @@ Both routes authenticate by challenge: the control token is never sent, and the 
              {"name": "amount", "choices": ["25%", "50%"], "default": "25%"}],
   "result": "grow"}, ...]
 ```
+
+An input that is a number, not a choice (`repaint_margin`), has `"choices": []`, a `"range": {"min": 0, "max": 50}` and `"default": "0"` (a string, as every default), and `"advanced": true` when a program should show it apart from the everyday inputs (the Fugue panel puts it under an Advanced fold). A program that does not know `range` sees an input with no choices and can leave it out; the companion then uses the default.
 
 An input can carry more, as data: `method` has `"fugue_actions": {"fast": "upscale", "best": "upscale-best-detail"}` (the Fugue action each choice runs; the row's `fugue_action` is the default choice's), and `scale` has `"depends_on": {"input": "method", "choices": {"fast": ["2x", "4x"], "best": ["2x", "3x"]}}` (its own `choices` are the default method's, so a program that ignores `depends_on` still sends a valid one). `best` is SeedVR2 through Fugue's Restore Image, refused above about 16.8 megapixels of result; `fast` is Real-ESRGAN.
 

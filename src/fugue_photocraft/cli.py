@@ -155,7 +155,11 @@ def cmd_actions(args: argparse.Namespace) -> int:
         return 0
     for action in ACTIONS.values():
         needs = [f"selection {action.selection}", f"prompt {action.prompt}"]
-        needs += [f"{item.name} ({'/'.join(item.choices)}, default {item.default})" for item in action.inputs]
+        needs += [
+            f"{item.name} ({f'{item.bounds[0]} to {item.bounds[1]}' if item.bounds else '/'.join(item.choices)}, "
+            f"default {item.default})"
+            for item in action.inputs
+        ]
         print(f"{action.name}: {action.result}; " + ", ".join(needs))
     return 0
 

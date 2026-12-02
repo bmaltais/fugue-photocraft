@@ -8,7 +8,7 @@ One row per action. A new action is a new row, not a new branch in the flow. Wha
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .crop import CONTEXT_MARGIN
@@ -34,9 +34,24 @@ class Input:
     default: str
     fugue: tuple[str, ...]  # arguments for `fugue canvas act`; "{}" stands for the value
     strip: str = ""  # a suffix taken off the value before Fugue gets it ("25%" is `--percent 25`)
+    # Per choice, the Fugue action it runs (an id from `fugue canvas actions`), for an input that picks the method.
+    fugue_actions: Mapping[str, str] = field(default_factory=dict)
+    # For an input whose choices depend on another input's value: that input's name, and the choices for each of its
+    # values. `choices` stays what the default value offers, so a program that ignores this still sends a valid one.
+    follows: str = ""
+    choices_by: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def as_json(self) -> dict[str, Any]:
-        return {"name": self.name, "choices": list(self.choices), "default": self.default}
+        out: dict[str, Any] = {"name": self.name, "choices": list(self.choices), "default": self.default}
+        if self.fugue_actions:
+            out["fugue_actions"] = dict(self.fugue_actions)
+        if self.follows:
+            out["depends_on"] = {"input": self.follows, "choices": {k: list(v) for k, v in self.choices_by.items()}}
+        return out
+
+    def choices_given(self, values: Mapping[str, str]) -> tuple[str, ...]:
+        """The choices that stand with the values of the other inputs."""
+        return self.choices_by.get(values.get(self.follows, ""), self.choices) if self.follows else self.choices
 
     def fugue_args(self, value: str) -> list[str]:
         return [part.format(value.removesuffix(self.strip)) for part in self.fugue]
@@ -45,7 +60,7 @@ class Input:
 @dataclass(frozen=True)
 class Action:
     name: str
-    fugue_action: str  # an id from `fugue canvas actions`
+    fugue_action: str  # an id from `fugue canvas actions`; for a row with a method input, the default method's
     selection: str  # required, optional or none: whether PhotoCraft's selection bounds the work
     prompt: str  # required, optional or none
     seed: bool
@@ -81,14 +96,25 @@ class Action:
         if self.prompt == REQUIRED and not (params.prompt and params.prompt.strip()):
             return "This needs a prompt: give one with --prompt."
         known = {item.name: item for item in self.inputs}
-        for name, value in (params.inputs or {}).items():
-            item = known.get(name)
-            if item is None:
+        for name in params.inputs or {}:
+            if name not in known:
                 has = f"Its inputs are {', '.join(known)}." if known else f"{self.name.capitalize()} takes no inputs."
                 return f'{self.name.capitalize()} has no input "{name}". {has}'
-            if value not in item.choices:
-                return f'{item.name.capitalize()} must be one of {", ".join(item.choices)}, not "{value}".'
+        values = self.values(params)
+        for name, value in (params.inputs or {}).items():
+            item = known[name]
+            choices = item.choices_given(values)
+            if value not in choices:
+                return f'{item.name.capitalize()} must be one of {", ".join(choices)}, not "{value}".'
         return None
+
+    def action_for(self, params: Params) -> str:
+        """The Fugue action to run: the chosen method's, else the row's."""
+        values = self.values(params)
+        for item in self.inputs:
+            if item.fugue_actions:
+                return item.fugue_actions[values[item.name]]
+        return self.fugue_action
 
     def fugue_args(self, params: Params) -> list[str]:
         """The `fugue canvas act` arguments after the canvas id and the action id."""
@@ -133,7 +159,23 @@ ACTIONS: dict[str, Action] = {
             prompt=NONE,
             seed=False,
             result="document",
-            inputs=(Input("scale", ("2x", "4x"), "2x", ("--set", "scale={}")),),
+            inputs=(
+                Input(
+                    "method",
+                    ("fast", "best"),
+                    "fast",
+                    (),
+                    fugue_actions={"fast": "upscale", "best": "upscale-best-detail"},
+                ),
+                Input(
+                    "scale",
+                    ("2x", "4x"),
+                    "2x",
+                    ("--set", "scale={}"),
+                    follows="method",
+                    choices_by={"fast": ("2x", "4x"), "best": ("2x", "3x")},
+                ),
+            ),
             document_name="{name} (upscaled {scale})",
         ),
         Action(

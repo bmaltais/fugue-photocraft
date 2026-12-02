@@ -74,7 +74,7 @@ elif sub == "act":
     if (home / "act_error").exists():
         fail(*json.loads((home / "act_error").read_text()))
     made = {{"canvas": args[2], "status": "ok", "layers": [{{"name": "Fill 1", "visible": True}}]}}
-    if args[3] == "upscale":
+    if args[3] in ("upscale", "upscale-best-detail"):
         made["canvases"] = ["canvas-2"]
     reply(made)
 elif sub == "layer rename":

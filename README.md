@@ -35,7 +35,7 @@ uv run fugue-photocraft fill --prompt "a tall potted fern" [--seed 7]
 | `fill` | required | required | | one masked layer |
 | `remove` | required | no | | one masked layer, the selection filled from its surroundings |
 | `expand` | ignored | optional | `side` right, left, top, bottom; `amount` 25%, 50% | the picture grows on that side; the new area and its seam are one new layer |
-| `upscale` | ignored | no | `scale` 2x, 4x | a new document, "NAME (upscaled 2x)"; the original is untouched |
+| `upscale` | ignored | no | `method` fast, best; `scale` 2x, 4x (fast) or 2x, 3x (best) | a new document, "NAME (upscaled 2x)"; the original is untouched |
 | `cutout` | optional | no | | one masked layer: Fugue's Remove Background on the selection, or on the whole picture without one |
 
 - A selection that an action ignores is left alone. A prompt or a seed given to an action that takes none is ignored.
@@ -52,6 +52,8 @@ uv run fugue-photocraft fill --prompt "a tall potted fern" [--seed 7]
              {"name": "amount", "choices": ["25%", "50%"], "default": "25%"}],
   "result": "grow"}, ...]
 ```
+
+An input can carry more, as data: `method` has `"fugue_actions": {"fast": "upscale", "best": "upscale-best-detail"}` (the Fugue action each choice runs; the row's `fugue_action` is the default choice's), and `scale` has `"depends_on": {"input": "method", "choices": {"fast": ["2x", "4x"], "best": ["2x", "3x"]}}` (its own `choices` are the default method's, so a program that ignores `depends_on` still sends a valid one). `best` is SeedVR2 through Fugue's Restore Image, refused above about 16.8 megapixels of result; `fast` is Real-ESRGAN.
 
 `result` is `layer`, `grow` or `document`. `run ACTION --json` sends the events below; its `done` line is `{"event": "done", "layer": NAME or null, "document": NAME or null, "seconds": {...}}`.
 

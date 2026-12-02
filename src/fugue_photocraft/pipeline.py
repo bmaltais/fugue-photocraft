@@ -55,11 +55,13 @@ class Setup:
 def run_job(action: Action, params: Params, setup: Setup) -> Job:
     """Run `action` on the active document. The returned job is Done, Failed or Cancelled."""
     job = Job(id=secrets.token_hex(3), action=action.name, on_state=setup.on_state)
-    kind = RESULTS[action.result]
+    kind = RESULTS[action.result_for(params)]
     count = params.count
+    grouped = count > 1 and not kind.one_each  # variations that land in one group of layers, to pick from
     tag = f"{action.name}-{job.id}"
     picture, result = f"fp-{tag}-picture.png", f"fp-{tag}-result.{kind.extension}"
     mask = f"fp-{tag}-mask.png"
+    more = [f"fp-{tag}-result-{n}.{kind.extension}" for n in range(2, count + 1)] if kind.one_each else []
     start: DocState | None = None
     keep_active = guard_hit = False
     try:
@@ -71,9 +73,9 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         if why:
             raise Refused(why)
         # The selection bounds the work only for an action that takes one; for the others it is left alone.
-        selection = start.selection if action.selection != NONE else None
+        selection = start.selection if action.selection_for(params) != NONE else None
         box = padded_box(selection, action.margin, start.width, start.height) if selection else start.size
-        if count > 1:
+        if grouped:
             if setup.store is None:
                 raise Refused("Variations need a place to keep the job. This program did not give one.")
             setup.store.prune()
@@ -81,12 +83,14 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
 
         setup.fugue.raise_if_cancelled()
         began = time.monotonic()
-        setup.pc.hand_out(box, start.size, picture, mask if selection else None, tag)
+        # A picture made from words reads none of the document's pixels: only the selection's mask goes over, if any.
+        sent = None if action.blank else picture
+        setup.pc.hand_out(box, start.size, sent, mask if selection else None, tag)
         job.timed("out", began)
         job.send(Event.HANDED_OUT)
 
         began = time.monotonic()
-        made = _generate(action, params, setup, job, tag, picture, mask if selection else None, result)
+        made = _generate(action, params, setup, job, tag, sent, box, mask if selection else None, result, more)
         job.timed("fugue", began)
         job.send(Event.GENERATED)
 
@@ -106,11 +110,12 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
                 title=action.title(start.name, params) if action.document_name else "",
                 variations=count,
                 group=action.group,
+                more=tuple(more),
             )
             handed = kind.hand_back(back)
-            job.layer, job.document = handed.layer, handed.document
+            job.layer, job.document, job.documents = handed.layer, handed.document, list(handed.documents)
             keep_active = kind.opens_document
-            if count > 1:
+            if grouped:
                 _keep_variations(setup, job, action, start, back, handed, made, box)
         except DocumentMoved as moved:
             guard_hit = True
@@ -128,19 +133,34 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             setup,
             None if guard_hit or keep_active else start,
             [picture, mask],
-            [result, *(setup.previews.names if setup.previews else [])],
+            [result, *more, *(setup.previews.names if setup.previews else [])],
         )
-        if setup.store and count > 1 and not job.variations:  # nothing landed, or nothing could be kept
+        if setup.store and grouped and not job.variations:  # nothing landed, or nothing could be kept
             setup.store.drop(job.id)
     return job
 
 
 def _generate(
-    action: Action, params: Params, setup: Setup, job: Job, tag: str, picture: str, mask: str | None, result: str
+    action: Action,
+    params: Params,
+    setup: Setup,
+    job: Job,
+    tag: str,
+    picture: str | None,
+    box: Box,
+    mask: str | None,
+    result: str,
+    more: list[str],
 ) -> Made:
     fugue, root, back = setup.fugue, setup.exchange, setup.result_dir
     setup.say("Fugue is working")
-    imported = fugue.run(["canvas", "import", str(root / picture), "--name", f"PhotoCraft {tag}"])
+    name = f"PhotoCraft {tag}"
+    if picture is None:  # nothing of the picture is read: a blank canvas of the area the result is made for
+        # A new document has no area; a layer's is the box, so Fugue has the shape (a whole picture, or the selection).
+        size = f"{box.width}x{box.height}" if RESULTS[action.result_for(params)].edits_origin else "16x16"
+        imported = fugue.run(["canvas", "new", "--size", size, "--name", name])
+    else:
+        imported = fugue.run(["canvas", "import", str(root / picture), "--name", name])
     canvas = imported["canvas"]
     made: list[str] = []
     seeds: list[Any] = []
@@ -157,7 +177,12 @@ def _generate(
         reply = fugue.run([*act, "--wait"], on_line=watch.on_line if watch else None)
         made = [str(each) for each in reply.get("canvases") or []]  # an action that makes a canvas of its own
         fugue.run(["canvas", "export", made[0] if made else canvas, str(back / result)])
-        if params.count > 1:
+        if more:  # variations of an action that makes a canvas apiece: a result file for each
+            if len(made) != len(more) + 1:
+                raise FugueError(f"Fugue made {len(made)} of the {len(more) + 1} variations.")
+            for each, name_of in zip(made[1:], more, strict=True):
+                fugue.run(["canvas", "export", each, str(back / name_of)])
+        if params.count > 1 and not RESULTS[action.result_for(params)].one_each:
             seeds, pictures = _variation_pictures(setup, job, canvas, reply, params.count)
     finally:
         if watch:

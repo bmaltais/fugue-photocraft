@@ -113,13 +113,16 @@ class PhotoCraft:
 
     # --- the hand-over out
 
-    def hand_out(self, box: Box, whole: Box, picture: str, mask: str | None, tag: str) -> None:
+    def hand_out(self, box: Box, whole: Box, picture: str | None, mask: str | None, tag: str) -> None:
         """Save the picture and, when the selection bounds the work, its mask, both cut to `box`, under the write root.
 
         The picture is a merged copy, so the person's layers are never touched. The selection is saved
         into the copy as a channel, the copy is cropped (a crop drops a plain selection but keeps
         channels), and the channel becomes a picture of its own. The active document is the person's again after.
+        With no `picture` (Fugue reads none of it) only the mask is saved, and with no mask either nothing is.
         """
+        if picture is None and mask is None:
+            return
         origin = self.active()
         assert origin is not None
         copy = f"fugue-photocraft {tag} picture"
@@ -134,7 +137,8 @@ class PhotoCraft:
             self.activate(int(made["document"]))
         if box != whole:
             self.client.execute("image.crop", {"x": box.x, "y": box.y, "width": box.width, "height": box.height})
-        self.client.call("app.save", {"path": self.subdir + picture})
+        if picture is not None:
+            self.client.call("app.save", {"path": self.subdir + picture})
         if mask:
             self.client.execute(
                 "channel.duplicate", {"channel": SELECTION_CHANNEL, "document": "new", "name": mask_doc}
@@ -264,6 +268,12 @@ class PhotoCraft:
         self.activate(source)
         self.client.execute("image.duplicate", {"name": name, "mergedOnly": True})
         self.close_scratch()
+        index = self._index_of(name)
+        if index is not None:
+            self.activate(index)
+
+    def show(self, name: str) -> None:
+        """Make the document called `name` the active one, if it is open."""
         index = self._index_of(name)
         if index is not None:
             self.activate(index)

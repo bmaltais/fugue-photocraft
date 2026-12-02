@@ -1,6 +1,6 @@
 # fugue-photocraft
 
-Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://github.com/storytold/photocraft): select an area, give a prompt, and the result comes back as one masked layer that one undo removes. Fill, Remove, Expand, Upscale and Cutout are there, and a fill can make up to 4 variations to choose from.
+Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://github.com/storytold/photocraft): select an area, give a prompt, and the result comes back as one masked layer that one undo removes. Fill, Remove, Expand, Upscale, Cutout and Create (a picture from words) are there, and a fill or a Create can make up to 4 variations to choose from.
 
 The companion talks to PhotoCraft over its local control channel (`photocraft --control`) and to Fugue through its command line (`fugue canvas act`). Nothing runs inside PhotoCraft itself: its own plug-ins are sandboxed WebAssembly filters with no network or file access.
 
@@ -45,12 +45,14 @@ Both routes authenticate by challenge: the control token is never sent, and the 
 | `expand` | ignored | optional | `side` right, left, top, bottom; `amount` 25%, 50% | the picture grows on that side; the new area and its seam are one new layer |
 | `upscale` | ignored | no | `method` fast, best; `scale` 2x, 4x (fast) or 2x, 3x (best) | a new document, "NAME (upscaled 2x)"; the original is untouched |
 | `cutout` | optional | no | | one masked layer: Fugue's Remove Background on the selection, or on the whole picture without one |
+| `create` | optional (a layer only) | required | `size` square, landscape, portrait; `result_as` image, layer | `image`: a new document named by the prompt's first words, the original untouched; `layer`: one layer in the selection's box (the whole picture without a selection), with the selection's shape as its mask; `--count 2` to `4`: that many new documents ("... (1 of 2)"), or one group of layers |
 
-- `--count N` (`fill` only, 1 to 4, default 1) makes N variations in one job: see [Variations](#variations). `actions --json` says which rows take it: such a row has `"count": {"max": 4}`, the others have no `count` key. A count the row does not take is refused in words.
+- `--count N` (`fill` and `create`, 1 to 4, default 1) makes N variations in one job: see [Variations](#variations). `actions --json` says which rows take it: such a row has `"count": {"max": 4}`, the others have no `count` key. A count the row does not take is refused in words.
 - `--input repaint_margin=N` (`fill` and `remove`, a whole number 0 to 50, default 0) is Fugue's Repaint margin: how far the mask grows round the selection, in percent of its larger side (OpenFill's `grow_percent`; needs Fugue's Canvas Region 1.5.0). It is `--set repaint_margin=N` of `fugue canvas act`, and 0 sends nothing, so an older Fugue is unaffected. Another value is refused in words.
 - A selection that an action ignores is left alone. A prompt or a seed given to an action that takes none is ignored.
 - **One undo.** Fill, Remove and Cutout add one history step. Expand is also one step: the canvas resize and the layer paste share a `coalesce` key, which PhotoCraft joins into one step, and if PhotoCraft ever kept them as two, the companion undoes both and fails rather than leave two steps. One undo restores the size, the layers and the selection. Upscale changes nothing in the original.
 - Only a selection bounds the hand-over (the selection plus 256 px); Expand, Upscale and a whole-picture Cutout hand over the whole picture.
+- **Create** reads no pixel of the document, so none is sent: Fugue gets a blank canvas (16 x 16 for a new image; the selection's box, or the picture's size, for a layer) and, for a layer made in a selection, the selection's mask cut to its box. `size` is the shape of the picture Fugue makes, Square 1024, Landscape 1216 x 832 or Portrait 832 x 1216 (FLUX.2 Klein 4B, the model of Generative fill); a layer is made to cover the selection's box, what overflows its shape cut from the middle, and the selection's shape is the layer's mask. A new image takes no selection. `result_as` picks Fugue's `create` (a new canvas) or `create-layer`, and what the result is in PhotoCraft. It needs a picture open in PhotoCraft, as every action does.
 - Cutout needs Fugue's Remove Background pack, installed and trusted (`fugue pack add`). Without it Fugue says so, with the command that installs it, and that is the `failed` reason.
 - A refusal (no selection, a missing prompt, an input that is not offered) is a `failed` line in plain words and exit code 1; an unknown action or a malformed `--input` is exit code 2.
 
@@ -67,6 +69,8 @@ An input that is a number, not a choice (`repaint_margin`), has `"choices": []`,
 
 An input can carry more, as data: `method` has `"fugue_actions": {"fast": "upscale", "best": "upscale-best-detail"}` (the Fugue action each choice runs; the row's `fugue_action` is the default choice's), and `scale` has `"depends_on": {"input": "method", "choices": {"fast": ["2x", "4x"], "best": ["2x", "3x"]}}` (its own `choices` are the default method's, so a program that ignores `depends_on` still sends a valid one). `best` is SeedVR2 through Fugue's Restore Image, refused above about 16.8 megapixels of result; `fast` is Real-ESRGAN.
 
+An input can also say what the result is: `result_as` has `"results": {"image": "document", "layer": "layer"}`; the row's `result` is the default choice's. A `document` result of `--count N` is N documents, `done` then has `"documents": [NAME, ...]` (and `document` is the first), and there is nothing to pick from.
+
 `result` is `layer`, `grow` or `document`. `run ACTION --json` sends the events below; its `done` line is `{"event": "done", "layer": NAME or null, "document": NAME or null, "seconds": {...}}`.
 
 Only the active document's picture area around the selection crosses over, so a 12 MP picture costs about 3 s over Fugue's own run. Each job makes a canvas in Fugue's own canvas store (two for Upscale, which makes a canvas of its own) and removes it again with `fugue canvas rm` when the job ends, however it ends. A Fugue older than that command keeps them (the companion says so once on stderr), and they can be deleted from Fugue's window.
@@ -74,6 +78,8 @@ Only the active document's picture area around the selection crosses over, so a 
 ## Variations
 
 `fill --prompt TEXT --count 3` makes three variations with one Fugue job (`fugue canvas act --count 3`: three runs of the same selection, one after the other on the GPU) and lands them as **one group** of masked layers named after the action, "Generative Fill", in **one history step**: one undo removes all three. Variation 1 is shown and the others are hidden. Each layer is named by Fugue, "Fill 1 (2 of 3)".
+
+`create --input result_as=layer --count N` does the same with a group named "Create", in the selection's box. `create --count N` as a new image (the default) opens N documents of their own, "… (1 of N)" and so on, the first in front: there is nothing to pick from, and no job to keep.
 
 - **Seeds.** Fugue gives each variation its own: with `--seed 7` they are 7, 8, 9; without, each is random. The seeds are in the `done` line.
 - **`pick JOB N`** shows variation N and hides the others, and selects its layer. The visibility edits carry the job's history-step key, which PhotoCraft joins to the job's own step, so a pick adds no history (measured on PhotoCraft 0.24.0-rc.2: history stays `Open, ..., Duplicate Layer` through any number of picks). PhotoCraft forgets the key when the person undoes or redoes in between: the next pick then adds one `Layer Visibility` step, which later picks join, and the job's record follows the history. `discard` and `keep` undo every step the job and its picks took, so one command still takes it all back.

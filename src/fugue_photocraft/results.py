@@ -35,6 +35,7 @@ class Back:
     title: str  # the name for a new document
     variations: int = 1  # how many variations Fugue made; more than 1 lands them in a group
     group: str = ""  # the group's name
+    more: tuple[str, ...] = ()  # the results of variations 2 to N, for a kind that makes a document for each
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,8 @@ class Member:
 @dataclass(frozen=True)
 class Handed:
     layer: str | None = None  # the layer(s) pasted, top first; for variations, the group
-    document: str | None = None  # the document made
+    document: str | None = None  # the document made (the first, for variations)
+    documents: tuple[str, ...] = ()  # every document made, when there are variations
     group: int | None = None  # the group's layer id, for variations
     members: tuple[Member, ...] = ()  # the variations, 1 first
     history: tuple[str, ...] = ()  # the document's history right after the paste
@@ -113,10 +115,16 @@ def hand_back_grow(back: Back) -> Handed:
 
 
 def hand_back_document(back: Back) -> Handed:
+    """The result opens as a new document. Variations open one each, "title (n of N)", the first in front."""
     pc = back.pc
-    source = pc.open_result(back.result)
-    pc.open_as_new_document(source, back.title)
-    return Handed(document=back.title)
+    files = (back.result, *back.more)
+    titles = (
+        [back.title] if len(files) == 1 else [f"{back.title} ({n} of {len(files)})" for n in range(1, len(files) + 1)]
+    )
+    for file, title in zip(files, titles, strict=True):
+        pc.open_as_new_document(pc.open_result(file), title)
+    pc.show(titles[0])
+    return Handed(document=titles[0], documents=tuple(titles) if len(titles) > 1 else ())
 
 
 @dataclass(frozen=True)
@@ -126,6 +134,7 @@ class ResultKind:
     opens_document: bool  # whether a document is left open and active for the person
     hand_back: Callable[[Back], Handed]
     done: Callable[[Handed], str]  # what to say, in words
+    one_each: bool = False  # variations are a document each, not a group of layers to pick from
 
 
 RESULTS: dict[str, ResultKind] = {
@@ -148,6 +157,12 @@ RESULTS: dict[str, ResultKind] = {
         False,
         True,
         hand_back_document,
-        lambda handed: f'Done: "{handed.document}" is open as a new document. The original is as it was.',
+        lambda handed: (
+            f"Done: {len(handed.documents)} new documents are open, "
+            f'"{handed.document}" in front. The original is as it was.'
+            if handed.documents
+            else f'Done: "{handed.document}" is open as a new document. The original is as it was.'
+        ),
+        one_each=True,
     ),
 }

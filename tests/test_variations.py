@@ -211,8 +211,8 @@ def test_remove_makes_one_result(world):
 
 def test_the_action_table_says_which_rows_take_a_count():
     rows = {name: action.as_json() for name, action in ACTIONS.items()}
-    assert rows["fill"]["count"] == {"max": 4}
-    assert all("count" not in row for name, row in rows.items() if name != "fill")
+    assert rows["fill"]["count"] == rows["create"]["count"] == {"max": 4}
+    assert all("count" not in row for name, row in rows.items() if name not in ("fill", "create"))
 
 
 # --- the order of variations

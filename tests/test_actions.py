@@ -73,6 +73,22 @@ CONTRACT = [
         seed=False,
     ),
     row(
+        name="select",
+        fugue_action="select-words",
+        selection="optional",
+        prompt="required",
+        seed=False,
+        result="selection",
+    ),
+    row(
+        name="select-subject",
+        fugue_action="select-subject",
+        selection="none",
+        prompt="none",
+        seed=False,
+        result="selection",
+    ),
+    row(
         name="create",
         fugue_action="create",
         selection="optional",
@@ -600,3 +616,134 @@ def test_one_step_is_told_from_two_even_when_the_history_is_full():
     assert not state(*full[2:], "Canvas Size", "Copy layer").one_step_after(start)
     assert state("Open", "Canvas Size").one_step_after(state("Open"))
     assert not state("Open", "Canvas Size", "Copy layer").one_step_after(state("Open"))
+
+
+# --- select: what Fugue finds becomes PhotoCraft's own selection, not a layer
+
+
+def selected(args):
+    """The mask file Fugue was told to write (`--selection-out`)."""
+    return args[args.index("--selection-out") + 1]
+
+
+def test_select_by_words_makes_the_picture_the_area_and_the_result_the_selection(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    world.server.psd_size = (1024, 1024)  # Fugue's mask is the picture's size
+    code, events = run(capsys, "select", "--prompt", "the left flower pot", "--seed", "4")
+    assert code == 0 and [e["event"] for e in events] == ["state"] * 3 + ["done"]
+    assert events[-1]["selection"] is True and events[-1]["layer"] is None and events[-1]["document"] is None
+    args = acted(env)
+    assert args[3] == "select-words" and args[args.index("--prompt") + 1] == "the left flower pot"
+    assert "--selection" not in args and "--seed" not in args and selected(args).endswith("-result.png")
+    assert [c[:2] for c in calls_of(env) if c[1] in ("import", "new")] == [["canvas", "import"]]  # the whole picture
+    assert world.server.called("engine.execute:image.crop") == []
+    assert world.server.called("engine.execute:layer.copyToDocument") == []
+    assert world.server.loaded_from == [(1, "composite")]
+    nook = world.server.docs[0]
+    assert nook["history"] == ["Open", "Load Selection"] and nook["selection"] == [0, 0, 1024, 1024]
+    assert world.server.names() == ["nook.jpg"] and world.server.active == 0  # no scratch document is left
+    assert list(world.exchange.iterdir()) == []
+    assert not [c for c in calls_of(env) if c[1] == "export"]  # the selection is not a picture exported from the canvas
+    canvas_calls = [c[1] for c in calls_of(env) if c[0] == "canvas"]
+    assert canvas_calls == ["import", "act", "rm"]  # no layer name: nothing is read from the canvas
+
+
+def test_a_selection_is_the_area_to_look_in_and_the_whole_picture_still_goes_over(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    world.server.psd_size = (1024, 1024)
+    code, events = run(capsys, "select", "--prompt", "the flower pot")
+    assert code == 0 and events[-1]["selection"] is True
+    assert "--selection" in acted(env)
+    assert (
+        len(world.server.called("engine.execute:select.saveSelection")) == 1
+    )  # the area, as a mask the picture's size
+    assert world.server.called("engine.execute:image.crop") == []  # not cut to the area: Fugue looks in it itself
+    assert world.server.docs[0]["history"] == ["Open", "Load Selection"]  # one step replaces the area
+    assert world.server.docs[0]["selection"] == [0, 0, 1024, 1024]
+
+
+def test_select_subject_ignores_the_selection_and_takes_no_prompt(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    world.server.psd_size = (1024, 1024)
+    code, events = run(capsys, "select-subject", "--prompt", "ignored")
+    assert code == 0 and events[-1]["selection"] is True
+    args = acted(env)
+    assert args[3] == "select-subject" and "--prompt" not in args and "--selection" not in args
+    assert world.server.called("engine.execute:select.saveSelection") == []
+    assert selected(args).endswith("-result.png")
+    assert world.server.docs[0]["history"] == ["Open", "Load Selection"]
+
+
+def test_select_needs_words(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    code, events = run(capsys, "select")
+    assert code == 1 and "needs a prompt" in events[-1]["reason"] and calls_of(env) == []
+
+
+def test_nothing_matched_says_so_in_fugues_words_and_keeps_the_selection(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    (env["fg_home"] / "mode").write_text("nothing_matched")
+    code, events = run(capsys, "select", "--prompt", "a giraffe")
+    assert code == 1 and events[-1]["event"] == "failed"
+    assert events[-1]["reason"] == "Nothing matched “a giraffe”. Try fewer words. Your selection is as it was."
+    nook = world.server.docs[0]
+    assert nook["history"] == ["Open"] and nook["selection"] == SELECTION
+    assert world.server.called("engine.execute:select.loadSelection") == []
+    assert world.server.names() == ["nook.jpg"] and list(world.exchange.iterdir()) == []
+
+
+def test_a_mask_of_another_size_is_refused_and_nothing_is_selected(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    world.server.psd_size = (700, 500)
+    code, events = run(capsys, "select", "--prompt", "the pot")
+    assert code == 1 and "Fugue's selection is 700 x 500 px but the picture is 1024 x 1024 px" in events[-1]["reason"]
+    assert world.server.docs[0]["history"] == ["Open"] and world.server.docs[0]["selection"] == SELECTION
+    assert world.server.names() == ["nook.jpg"]
+
+
+def test_a_fugue_that_wrote_no_selection_file_is_said_so(env, world, capsys, monkeypatch):
+    attach(env, world.server)
+    open_nook(world)
+    monkeypatch.setattr(fake_fugue, "_act", lambda *a, **k: fake_fugue._reply({"canvas": "canvas-1", "status": "ok"}))
+    code, events = run(capsys, "select", "--prompt", "the pot")
+    assert code == 1 and "cannot hand a selection back" in events[-1]["reason"]
+    assert world.server.docs[0]["history"] == ["Open"]
+
+
+def test_a_fugue_from_before_selection_out_is_said_so(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    (env["fg_home"] / "act_error").write_text(
+        json.dumps(["usage", "Unknown option “--selection-out” for `fugue canvas act`.", ""])
+    )
+    code, events = run(capsys, "select", "--prompt", "the pot")
+    assert code == 1
+    assert events[-1]["reason"] == (
+        "This Fugue cannot hand a selection back (`canvas act --selection-out` needs a newer one)."
+        " Your selection is as it was."
+    )
+
+
+def test_select_in_words_for_a_person(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    world.server.psd_size = (1024, 1024)
+    assert main(["run", "select", "--prompt", "the pot"]) == 0
+    assert capsys.readouterr().out.startswith("Done: the selection is now what Fugue found. Undo once")
+
+
+def test_a_single_runs_how_many_finished_is_not_part_of_the_reason(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    (env["fg_home"] / "act_error").write_text(
+        json.dumps(["setup_missing", "The pack has no Python environment. (0 of 1 run(s) finished.)", "Run uv sync."])
+    )
+    code, events = run(capsys, "select", "--prompt", "the pot")
+    assert code == 1
+    assert events[-1]["reason"] == "The pack has no Python environment. (Run uv sync.) Your selection is as it was."

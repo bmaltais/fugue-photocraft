@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -19,6 +20,14 @@ KILL_AFTER = 30.0  # seconds after a cancel before Fugue is made to stop
 
 class FugueError(Exception):
     """Fugue said no, or could not be started. The message is Fugue's, as far as it gave one."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code  # Fugue's error code (`selection_nothing`), when it gave one
+
+
+# Fugue ends a failed `canvas act` with how many of its runs finished: noise for a single run.
+ONE_RUN_FINISHED = re.compile(r"\s*\(\d+ of 1 run\(s\) finished\.\)")
 
 
 class Cancelled(Exception):
@@ -44,8 +53,9 @@ def words(reply: dict[str, Any]) -> str:
     """The text of a failed `--json` reply: each error's message, with its hint."""
     parts = []
     for error in reply.get("errors") or []:
-        text = str(error.get("message", "")).strip()
-        if error.get("hint"):
+        text = ONE_RUN_FINISHED.sub("", str(error.get("message", ""))).strip()
+        # "Nothing matched “a giraffe”. Try fewer words." says it all: its hint is the engine's (no box to segment).
+        if error.get("hint") and error.get("code") != "selection_nothing":
             text += f" ({str(error['hint']).strip()})"
         if text:
             parts.append(text)
@@ -210,4 +220,6 @@ class Fugue:
         if isinstance(reply, dict) and reply.get("ok") and code == 0:
             return reply.get("data") or {}
         said = words(reply) if isinstance(reply, dict) else ""
-        raise FugueError(said or (tail[-1] if tail else f"Fugue stopped with exit code {code}."))
+        errors = reply.get("errors") if isinstance(reply, dict) else None
+        first = errors[0].get("code") if errors and isinstance(errors[0], dict) else None
+        raise FugueError(said or (tail[-1] if tail else f"Fugue stopped with exit code {code}."), first)

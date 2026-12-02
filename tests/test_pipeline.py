@@ -4,7 +4,7 @@ import time
 import pytest
 
 from fugue_photocraft.actions import ACTIONS, Params
-from fugue_photocraft.fugue import Fugue
+from fugue_photocraft.fugue import Fugue, words
 from fugue_photocraft.job import State
 from fugue_photocraft.pipeline import run_job
 
@@ -210,3 +210,41 @@ def test_a_second_job_starts_clean(world):
 def test_the_action_row_gives_the_prompt_and_seed_and_the_flow_adds_the_selection():
     assert FILL.fugue_args(PROMPT) == ["--prompt", "a tall potted fern", "--seed", "7"]
     assert FILL.fugue_args(Params(prompt="x")) == ["--prompt", "x"]
+
+
+def test_only_a_single_runs_count_is_dropped_from_fugues_words():
+    def reply(message):
+        return {"ok": False, "errors": [{"code": "run_failed", "message": message, "hint": ""}]}
+
+    # One run: "0 of 1" always, so it says nothing; what follows it (an Expand taken back) stays.
+    assert words(reply("Out of memory. (0 of 1 run(s) finished.) The empty strip was taken back.")) == (
+        "Out of memory. The empty strip was taken back."
+    )
+    # Variations: how many finished is news, and it stays.
+    assert words(reply("Out of memory. (1 of 3 run(s) finished.)")) == "Out of memory. (1 of 3 run(s) finished.)"
+    assert words(reply("Out of memory. (0 of 12 run(s) finished.)")) == "Out of memory. (0 of 12 run(s) finished.)"
+
+
+class SwitchingOnActFugue(SwitchingFugue):
+    """A Fugue during whose run the person does something in PhotoCraft (a select exports nothing)."""
+
+    def run(self, args, **kwargs):
+        data = Fugue.run(self, args, **kwargs)
+        if args[1] == "act":
+            self.during()
+        return data
+
+
+def test_guard_on_a_select_says_the_selection_is_as_it_was(world):
+    open_nook(world)
+    world.server.psd_size = (1024, 1024)
+
+    def switch():
+        world.server.add_document("holiday.jpg", 300, 300)
+
+    world.setup.fugue = SwitchingOnActFugue(world.setup.fugue, switch)
+    job = run_job(ACTIONS["select"], Params(prompt="the left flower pot"), world.setup)
+    assert job.state is State.FAILED
+    assert "active document is now holiday.jpg" in job.reason and "Your selection is as it was." in job.reason
+    assert "pasted" not in job.reason
+    assert world.server.called("engine.execute:select.loadSelection") == []

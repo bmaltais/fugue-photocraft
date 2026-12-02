@@ -74,7 +74,9 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             raise Refused(why)
         # The selection bounds the work only for an action that takes one; for the others it is left alone.
         selection = start.selection if action.selection_for(params) != NONE else None
-        box = padded_box(selection, action.margin, start.width, start.height) if selection else start.size
+        box = start.size
+        if selection and not action.whole:
+            box = padded_box(selection, action.margin, start.width, start.height)
         if grouped:
             if setup.store is None:
                 raise Refused("Variations need a place to keep the job. This program did not give one.")
@@ -114,6 +116,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             )
             handed = kind.hand_back(back)
             job.layer, job.document, job.documents = handed.layer, handed.document, list(handed.documents)
+            job.selected = handed.selected
             keep_active = kind.opens_document
             if grouped:
                 _keep_variations(setup, job, action, start, back, handed, made, box)
@@ -121,13 +124,16 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             guard_hit = True
             kept = _keep(setup.result_dir / result, setup.results, f"{tag}.{kind.extension}")
             job.saved_to = str(kept)
-            raise Refused(f"{moved} Nothing was pasted. Fugue's result is kept in {kept}.") from None
+            # A selection is loaded, not pasted: say what stayed as it was in that job's own words.
+            nothing = "Your selection is as it was." if kind.selects else "Nothing was pasted."
+            raise Refused(f"{moved} {nothing} Fugue's result is kept in {kept}.") from None
         job.timed("back", began)
         job.send(Event.HANDED_BACK)
     except Cancelled:
         job.send(Event.CANCEL, "Cancelled; the document is as it was.")
     except (Refused, ControlError, FugueError) as error:
-        job.send(Event.FAIL, str(error))
+        # A select job that Fugue could not finish (nothing matched) changed nothing: the selection is as it was.
+        job.send(Event.FAIL, f"{error} {kind.unchanged}".strip() if isinstance(error, FugueError) else str(error))
     finally:
         _tidy(
             setup,
@@ -138,6 +144,9 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         if setup.store and grouped and not job.variations:  # nothing landed, or nothing could be kept
             setup.store.drop(job.id)
     return job
+
+
+NO_SELECTION_OUT = "This Fugue cannot hand a selection back (`canvas act --selection-out` needs a newer one)."
 
 
 def _generate(
@@ -166,17 +175,31 @@ def _generate(
     seeds: list[Any] = []
     pictures: list[str | None] = []
     watch = setup.previews
+    selects = RESULTS[action.result_for(params)].selects
     try:
         # Its one layer is the picture: named, so the result can be told from it whatever Fugue does to the canvas.
-        fugue.run(["canvas", "layer", "rename", canvas, "0", action.base_name])
+        # A selection is not read from the canvas, so it needs no name there: one Fugue start (about 0.4 s) fewer.
+        if not selects:
+            fugue.run(["canvas", "layer", "rename", canvas, "0", action.base_name])
         if watch:
             watch.start(tag)
         act = ["canvas", "act", canvas, action.action_for(params), *action.fugue_args(params)]
         if mask:
             act += ["--selection", str(root / mask)]
-        reply = fugue.run([*act, "--wait"], on_line=watch.on_line if watch else None)
+        if selects:  # a select action makes a selection, not a picture: Fugue writes it as a mask the picture's size
+            act += ["--selection-out", str(back / result)]
+        try:
+            reply = fugue.run([*act, "--wait"], on_line=watch.on_line if watch else None)
+        except FugueError as error:
+            if selects and error.code == "usage" and "--selection-out" in str(error):  # a Fugue from before it
+                raise FugueError(NO_SELECTION_OUT, error.code) from None
+            raise
         made = [str(each) for each in reply.get("canvases") or []]  # an action that makes a canvas of its own
-        fugue.run(["canvas", "export", made[0] if made else canvas, str(back / result)])
+        if selects:
+            if not (back / result).is_file():
+                raise FugueError(NO_SELECTION_OUT)
+        else:
+            fugue.run(["canvas", "export", made[0] if made else canvas, str(back / result)])
         if more:  # variations of an action that makes a canvas apiece: a result file for each
             if len(made) != len(more) + 1:
                 raise FugueError(f"Fugue made {len(made)} of the {len(more) + 1} variations.")

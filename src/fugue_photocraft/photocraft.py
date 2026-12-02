@@ -255,6 +255,18 @@ class PhotoCraft:
         }
         self.client.execute("image.canvasSize", params)
 
+    def load_selection(self, origin: DocState, source: int) -> None:
+        """Make the picture open as document `source` (white is selected, gray partly) the selection of the person's
+        document, replacing the one there. One history step ("Load Selection"); the document's pixels are not touched.
+
+        Fugue writes a grayscale mask, which PhotoCraft opens as a gray document: its composite loads value for value,
+        soft edges included. The mask is the picture's size: PhotoCraft refuses any other.
+        """
+        self.activate(origin.index)
+        loaded = self.client.execute("select.loadSelection", {"document": source, "channel": "composite"})
+        if not (loaded or {}).get("selected"):
+            raise ControlError("PhotoCraft kept nothing of the selection Fugue made.")
+
     def undo(self, steps: int = 1) -> None:
         for _ in range(steps):
             self.client.execute("edit.undo", {})

@@ -38,6 +38,7 @@ class FakePhotoCraft:
         self.version = version
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.pasted_at: list[Any] = []
+        self.loaded_from: list[Any] = []  # (source document, channel) of each select.loadSelection
         self.anchors: list[Any] = []
         self.docs: list[dict[str, Any]] = []
         self.active = 0
@@ -316,6 +317,14 @@ class FakePhotoCraft:
             target["layers"] = [*copies, *target["layers"]]
             self.pasted_at.append(p.get("offset"))
             return {"layers": [layer["id"] for layer in copies]}
+        if command == "select.loadSelection":
+            source, target = self.docs[p["document"]], self.docs[self.active]
+            if (source["width"], source["height"]) != (target["width"], target["height"]):
+                raise ValueError("source document is not the target size")
+            self._record(target, "Load Selection", None)
+            target["selection"] = [0, 0, target["width"], target["height"]]
+            self.loaded_from.append((p["document"], p["channel"]))
+            return {"selected": True}
         if command == "layer.select":
             doc = self.docs[self.active]
             doc["selected"] = list(p["layers"])

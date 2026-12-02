@@ -74,7 +74,9 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             raise Refused(why)
         # The selection bounds the work only for an action that takes one; for the others it is left alone.
         selection = start.selection if action.selection_for(params) != NONE else None
-        box = padded_box(selection, action.margin, start.width, start.height) if selection else start.size
+        box = start.size
+        if selection and not action.whole:
+            box = padded_box(selection, action.margin, start.width, start.height)
         if grouped:
             if setup.store is None:
                 raise Refused("Variations need a place to keep the job. This program did not give one.")
@@ -114,6 +116,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             )
             handed = kind.hand_back(back)
             job.layer, job.document, job.documents = handed.layer, handed.document, list(handed.documents)
+            job.selected = handed.selected
             keep_active = kind.opens_document
             if grouped:
                 _keep_variations(setup, job, action, start, back, handed, made, box)
@@ -127,7 +130,8 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
     except Cancelled:
         job.send(Event.CANCEL, "Cancelled; the document is as it was.")
     except (Refused, ControlError, FugueError) as error:
-        job.send(Event.FAIL, str(error))
+        # A select job that Fugue could not finish (nothing matched) changed nothing: the selection is as it was.
+        job.send(Event.FAIL, f"{error} {kind.unchanged}".strip() if isinstance(error, FugueError) else str(error))
     finally:
         _tidy(
             setup,
@@ -174,9 +178,18 @@ def _generate(
         act = ["canvas", "act", canvas, action.action_for(params), *action.fugue_args(params)]
         if mask:
             act += ["--selection", str(root / mask)]
+        selects = RESULTS[action.result_for(params)].selects
+        if selects:  # a select action makes a selection, not a picture: Fugue writes it as a mask the picture's size
+            act += ["--selection-out", str(back / result)]
         reply = fugue.run([*act, "--wait"], on_line=watch.on_line if watch else None)
         made = [str(each) for each in reply.get("canvases") or []]  # an action that makes a canvas of its own
-        fugue.run(["canvas", "export", made[0] if made else canvas, str(back / result)])
+        if selects:
+            if not (back / result).is_file():
+                raise FugueError(
+                    "Fugue did not write the selection (it needs `canvas act --selection-out`: a newer Fugue)."
+                )
+        else:
+            fugue.run(["canvas", "export", made[0] if made else canvas, str(back / result)])
         if more:  # variations of an action that makes a canvas apiece: a result file for each
             if len(made) != len(more) + 1:
                 raise FugueError(f"Fugue made {len(made)} of the {len(more) + 1} variations.")

@@ -108,6 +108,9 @@ class Action:
     group: str = ""  # the name of the group several variations land in
     # Fugue reads no pixel of the picture (Create): it gets a blank canvas and only the selection's mask is handed over.
     blank: bool = False
+    # The whole picture is handed over, selection or not (Select): the mask that comes back is the picture's size, so it
+    # can become PhotoCraft's selection as it is, and Fugue looks in the area exactly as it does in its own window.
+    whole: bool = False
 
     def as_json(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -262,6 +265,24 @@ ACTIONS: dict[str, Action] = {
             result="layer",
             base_name="Cutout",
             on_layer=True,
+        ),
+        Action(  # Select by words: what is named becomes PhotoCraft's selection; a selection is the area to look in
+            "select",
+            "select-words",
+            selection=OPTIONAL,
+            prompt=REQUIRED,
+            seed=False,
+            result="selection",
+            whole=True,
+        ),
+        Action(  # Select subject: the main subject of the whole picture (Fugue takes no area: a selection stays)
+            "select-subject",
+            "select-subject",
+            selection=NONE,
+            prompt=NONE,
+            seed=False,
+            result="selection",
+            whole=True,
         ),
         Action(
             "create",

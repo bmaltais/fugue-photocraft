@@ -6,6 +6,8 @@
   the resize and the paste share a `coalesce` key, which PhotoCraft joins into one step, so one undo restores
   the size and the layers. A result that came out as two steps is undone and refused, never shipped.
 - `document`: the result opens as a new unsaved document; the original is not touched.
+- `selection`: the result is a mask the picture's size and becomes the document's selection, replacing the one there.
+  One history step; no layer and no pixel changes.
 """
 
 from __future__ import annotations
@@ -55,6 +57,7 @@ class Handed:
     group: int | None = None  # the group's layer id, for variations
     members: tuple[Member, ...] = ()  # the variations, 1 first
     history: tuple[str, ...] = ()  # the document's history right after the paste
+    selected: bool = False  # the result is the document's selection now
 
 
 def hand_back_layer(back: Back) -> Handed:
@@ -114,6 +117,21 @@ def hand_back_grow(back: Back) -> Handed:
     return Handed(layer=", ".join(names))
 
 
+def hand_back_selection(back: Back) -> Handed:
+    """Fugue's mask becomes PhotoCraft's selection, as one history step. Nothing else in the document changes."""
+    pc, origin = back.pc, back.origin
+    source = pc.open_result(back.result)
+    if pc.size_of(source) != (origin.width, origin.height):
+        width, height = pc.size_of(source)
+        raise ControlError(
+            f"Fugue's selection is {width} x {height} px but the picture is {origin.width} x {origin.height} px."
+        )
+    pc.check_unmoved(origin)
+    pc.load_selection(origin, source)
+    pc.finish_paste(origin)
+    return Handed(selected=True)
+
+
 def hand_back_document(back: Back) -> Handed:
     """The result opens as a new document. Variations open one each, "title (n of N)", the first in front."""
     pc = back.pc
@@ -135,6 +153,8 @@ class ResultKind:
     hand_back: Callable[[Back], Handed]
     done: Callable[[Handed], str]  # what to say, in words
     one_each: bool = False  # variations are a document each, not a group of layers to pick from
+    selects: bool = False  # Fugue's result is a selection, written as a mask file, not a picture exported from a canvas
+    unchanged: str = ""  # what to add to Fugue's reason when it failed: what the person can rely on
 
 
 RESULTS: dict[str, ResultKind] = {
@@ -164,5 +184,14 @@ RESULTS: dict[str, ResultKind] = {
             else f'Done: "{handed.document}" is open as a new document. The original is as it was.'
         ),
         one_each=True,
+    ),
+    "selection": ResultKind(
+        "png",
+        True,
+        False,
+        hand_back_selection,
+        lambda _: "Done: the selection is now what Fugue found. Undo once to bring back the one before.",
+        selects=True,
+        unchanged="Your selection is as it was.",
     ),
 }

@@ -239,7 +239,8 @@ def report(job: Job, action: Action, params: Params) -> int:
             print(variations_sentence(job) + f" ({steps})")
         else:
             result = RESULTS[action.result_for(params)]
-            print(f"{result.done(Handed(job.layer, job.document, tuple(job.documents)))} ({steps})")
+            handed = Handed(job.layer, job.document, tuple(job.documents), selected=job.selected)
+            print(f"{result.done(handed)} ({steps})")
         return 0
     say(f"{job.state.value.capitalize()}: {job.reason}")
     return EXIT_CANCELLED if job.state is State.CANCELLED else EXIT_FAILED
@@ -264,6 +265,8 @@ def report_json(job: Job, events: Callable[[Mapping[str, Any]], None]) -> int:
             done.update(job=job.id, visible=job.visible, variations=job.variations)
         if job.documents:  # variations that are a document each
             done["documents"] = job.documents
+        if job.selected:  # a select action: the result is the document's selection, no layer and no document
+            done["selection"] = True
         events(done)
         return 0
     if job.state is State.CANCELLED:

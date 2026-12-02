@@ -121,6 +121,12 @@ def _act(home, args, mode, stderr, pause, wait_for_cancel) -> None:
                 stderr(prefix + "sample preview frame")
                 pause(0.3)  # long enough for a reader to take its copy before the next frame replaces the file
         (home / "events.jsonl").unlink(missing_ok=True)
+    if mode == "nothing_matched":  # a select action that found nothing, as Fugue says it
+        _fail(
+            "selection_nothing",
+            "Nothing matched “a giraffe”. Try fewer words. (0 of 1 run(s) finished.)",
+            "Nothing to segment. Give at least one Include point, or a Box. (prompt_missing)",
+        )
     if mode == "model_missing":
         _fail("model_missing", "The model flux-2-klein is not on this machine.", "Run fugue model get generative-fill")
     if mode == "slow":
@@ -128,6 +134,16 @@ def _act(home, args, mode, stderr, pause, wait_for_cancel) -> None:
         wait_for_cancel()
     if (home / "act_error").exists():
         _fail(*json.loads((home / "act_error").read_text()))
+    if args[3] in (
+        "select-words",
+        "select-subject",
+    ):  # a select action: no layer, the selection's hash and, if asked, a file
+        if "--selection-out" in args:
+            Path(args[args.index("--selection-out") + 1]).write_bytes(b"mask")
+        out = {"canvas": args[2], "status": "ok", "layers": [], "selection": "sha256:" + "ab" * 32}
+        if "--selection-out" in args:
+            out["selection_file"] = args[args.index("--selection-out") + 1]
+        _reply(out)
     base = "Create" if args[3] == "create-layer" else "Fill 1"
     made = {"canvas": args[2], "status": "ok", "layers": [{"name": base, "visible": True}]}
     if count > 1:

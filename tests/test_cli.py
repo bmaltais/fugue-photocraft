@@ -2,6 +2,8 @@ import json
 import os
 import signal
 import stat
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -48,12 +50,12 @@ def test_launch_starts_photocraft_with_a_private_token_and_the_exchange_folder(e
     token = session.runtime_dir(env) / "token"
     assert stat.S_IMODE(token.stat().st_mode) == 0o600 and len(token.read_text()) == 64
     assert stat.S_IMODE(session.runtime_dir(env).stat().st_mode) == 0o700
-    assert session.load(env) == launched
+    assert session.find(env) == launched
 
 
 def test_launch_passes_the_arguments_after_two_dashes(env):
     code = main(["launch", "--", "photo.jpg", "--safe-gpu"])
-    started = session.load(env)
+    started = session.find(env)
     try:
         assert code == 0
         assert json.loads((env["pc_home"] / "args.json").read_text())[-2:] == ["photo.jpg", "--safe-gpu"]
@@ -69,8 +71,8 @@ def test_launch_says_so_when_photocraft_leaves_at_once(env, monkeypatch, capsys)
 
 def test_launch_refuses_an_unsupported_photocraft(env):
     try:
-        with pytest.raises(UnsupportedVersion, match=r"0\.24\.0 is not supported"):
-            session.launch([], {**env, "FAKE_PC_VERSION": "0.24.0"})
+        with pytest.raises(UnsupportedVersion, match=r"0\.25\.0 is not supported"):
+            session.launch([], {**env, "FAKE_PC_VERSION": "0.25.0"})
     finally:
         stop_fake_photocraft(env["pc_home"])  # it is left running by design: it is the person's PhotoCraft
 
@@ -143,3 +145,10 @@ def test_ctrl_c_exits_130_and_leaves_the_document_as_it_was(env, world, capsys):
     assert "Cancelled" in capsys.readouterr().err
     assert (env["fg_home"] / "interrupted").exists()
     assert world.server.names() == ["nook.jpg"] and world.server.docs[0]["history"] == ["Open"]
+
+
+def test_the_package_runs_as_a_module():
+    done = subprocess.run(
+        [sys.executable, "-m", "fugue_photocraft", "actions", "--json"], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0 and "generative-fill" in json.loads(done.stdout)[0]["fugue_action"]

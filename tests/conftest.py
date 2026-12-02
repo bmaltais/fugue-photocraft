@@ -57,6 +57,12 @@ def world(tmp_path: Path) -> Iterator[World]:
     server.close()
 
 
+@pytest.fixture(autouse=True)
+def no_photocraft_process(monkeypatch):
+    """Whatever PhotoCraft is running on this machine is not part of a test."""
+    monkeypatch.setattr(session, "running_photocraft", lambda proc=None: False)
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """A person's environment with private runtime and cache folders, and fake photocraft and fugue."""
@@ -72,6 +78,8 @@ def env(tmp_path, monkeypatch):
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
     }
+    for key in ("PHOTOCRAFT_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DOCUMENTS_DIR"):
+        monkeypatch.delenv(key, raising=False)  # the person's own settings are never the test's
     for key, value in values.items():
         monkeypatch.setenv(key, value)
     return {**values, "pc_home": tmp_path / "pc-home", "fg_home": tmp_path / "fg-home"}

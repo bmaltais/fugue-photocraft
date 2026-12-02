@@ -103,12 +103,12 @@ def test_status_when_photocraft_has_gone(env, capsys):
 
 def test_status_of_an_unsupported_version_names_it(env, world, capsys):
     attach(env, world.server)
-    world.server.version = "0.24.0"
+    world.server.version = "0.25.0"
     world.server.add_document("nook.jpg", 100, 100, [1, 1, 5, 5])
     code, _, report = status(capsys)
     assert code == 0 and report["connected"] is False
-    assert report["version"] == "0.24.0" and report["document"] is None and report["selection"] is None
-    assert "0.24.0 is not supported" in report["reason"] and report["code"] == "unsupported_version"
+    assert report["version"] == "0.25.0" and report["document"] is None and report["selection"] is None
+    assert "0.25.0 is not supported" in report["reason"] and report["code"] == "unsupported_version"
 
 
 def test_status_when_photocraft_does_not_answer_in_time(env, world, capsys, monkeypatch):
@@ -157,7 +157,7 @@ def test_status_without_json_is_a_sentence(env, world, capsys):
 def test_launch_json_prints_the_pid_and_the_port(env, capsys):
     assert main(["launch", "--json"]) == 0
     out = capsys.readouterr().out
-    started = session.load(env)
+    started = session.find(env)
     try:
         assert json.loads(out) == {"pid": started.pid, "port": started.port} and out.count("\n") == 1
     finally:

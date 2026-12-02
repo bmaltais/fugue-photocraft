@@ -5,6 +5,7 @@ from fugue_photocraft.control import (
     SUPPORTED_VERSIONS,
     ControlClient,
     ControlError,
+    NotReachable,
     UnsupportedVersion,
     check_version,
     series,
@@ -29,9 +30,9 @@ def test_a_supported_series_is_accepted(version):
     check_version(version)
 
 
-@pytest.mark.parametrize("version", ["0.22.4", "0.24.0", "1.0.0", "nonsense"])
+@pytest.mark.parametrize("version", ["0.22.4", "0.25.0", "1.0.0", "nonsense"])
 def test_another_series_is_refused_in_plain_words(version):
-    with pytest.raises(UnsupportedVersion, match=f"PhotoCraft {version} is not supported.*0.23.x"):
+    with pytest.raises(UnsupportedVersion, match=f"PhotoCraft {version} is not supported.*0.23.x, 0.24.x"):
         check_version(version)
 
 
@@ -41,18 +42,18 @@ def test_connect_reads_the_version(server):
 
 
 def test_connect_refuses_an_unsupported_photocraft(server):
-    server.version = "0.24.0"
-    with pytest.raises(UnsupportedVersion, match=r"0\.24\.0 is not supported"):
+    server.version = "0.25.0"
+    with pytest.raises(UnsupportedVersion, match=r"0\.25\.0 is not supported"):
         ControlClient.connect(server.port, TOKEN, timeout=5)
 
 
 def test_a_wrong_token_is_a_plain_error(server):
-    with pytest.raises(ControlError, match="refused the control token"):
+    with pytest.raises(ControlError, match="cannot prove it is PhotoCraft"):
         ControlClient.connect(server.port, "00" * 32, timeout=5)
 
 
-def test_nothing_listening_says_how_to_start_it():
-    with pytest.raises(ControlError, match="launch"):
+def test_nothing_listening_is_a_plain_error():
+    with pytest.raises(NotReachable, match="does not answer on port 1"):
         ControlClient.connect(1, TOKEN, timeout=1)
 
 

@@ -7,7 +7,10 @@ the selection and becomes the active document, as there.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import socketserver
 import threading
 from pathlib import Path
@@ -16,9 +19,20 @@ from typing import Any
 TOKEN = "ab" * 32
 
 
+def proof(token: str, label: str, client_nonce: str, server_nonce: str) -> str:
+    """Written out here, from the protocol's text, so a slip in the companion's own copy cannot hide."""
+    message = b"photocraft-control-v1 " + label.encode() + b"\n" + client_nonce.encode() + b"\n" + server_nonce.encode()
+    return hmac.new(token.encode(), message, hashlib.sha256).hexdigest()
+
+
 class FakePhotoCraft:
-    def __init__(self, root: Path, *, version: str = "0.23.1", port: int = 0, token: str = TOKEN) -> None:
-        self.root = root
+    def __init__(
+        self, root: Path, *, version: str = "0.23.1", port: int = 0, token: str = TOKEN, forged: bool = False
+    ) -> None:
+        self.root = root  # the write root; opens read from `read_root` when it is another folder
+        self.read_root: Path | None = None
+        self.forged = forged  # answers the challenge as one that does not hold the token
+        self.auth_frames: list[dict[str, Any]] = []  # every frame received before authentication
         self.token = token
         self.version = version
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -28,6 +42,13 @@ class FakePhotoCraft:
         self.active = 0
         self.psd_size = (100, 100)  # what a file opened by app.open measures
         self.psd_layers: list[tuple[str, bool]] | None = None  # (name, has a mask), top first; default: Fill 1, Picture
+        self.integrations: dict[str, Any] = {
+            "allowAgentControl": True,
+            "connectAgents": True,
+            "readRoot": "",
+            "writeRoot": "",
+        }
+        self.duplicate_keeps_selection = version.startswith("0.23")  # 0.24's copy starts without one (#14593)
         self.coalesce = True  # whether a `coalesce` key joins an edit to the step before it, as PhotoCraft 0.23.1 does
         self._next_layer = 10
         self._lock = threading.Lock()
@@ -98,21 +119,32 @@ class FakePhotoCraft:
     # --- protocol
 
     def _serve(self, rfile: Any, wfile: Any) -> None:
-        authed = False
+        """Challenge authentication as PhotoCraft's control protocol describes it; no other call before it."""
+        authed, nonces = False, None
         for line in rfile:
             message = json.loads(line)
             if not authed:
-                authed = message.get("method") == "auth" and message["params"].get("token") == self.token
-                reply: dict[str, Any] = (
-                    {"id": message["id"], "ok": True, "result": {"authenticated": True}}
-                    if authed
-                    else {"id": message["id"], "ok": False, "error": "bad token"}
-                )
+                self.auth_frames.append(message)
+                reply, nonces, authed = self._authenticate(message, nonces)
             else:
                 with self._lock:
                     reply = self._dispatch(message)
             wfile.write((json.dumps(reply) + "\n").encode())
             wfile.flush()
+            if not authed and not reply["ok"]:
+                return
+
+    def _authenticate(self, message: dict[str, Any], nonces: tuple[str, str] | None) -> Any:
+        denied = {"id": message.get("id"), "ok": False, "error": "authentication required"}
+        params = message.get("params") or {}
+        if message.get("method") == "auth.challenge" and nonces is None:
+            client_nonce, server_nonce = params["clientNonce"], secrets.token_hex(32)
+            token = "00" * 32 if self.forged else self.token
+            result = {"serverNonce": server_nonce, "serverProof": proof(token, "server", client_nonce, server_nonce)}
+            return {"id": message["id"], "ok": True, "result": result}, (client_nonce, server_nonce), False
+        if message.get("method") == "auth" and nonces and params.get("proof") == proof(self.token, "client", *nonces):
+            return {"id": message["id"], "ok": True, "result": {"authenticated": True}}, nonces, True
+        return denied, nonces, False
 
     def _dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
         method, params = message["method"], message.get("params") or {}
@@ -146,7 +178,7 @@ class FakePhotoCraft:
             return {"path": params["path"], "warnings": []}
         if method == "app.open":
             path = params["path"]
-            if not (self.root / path).exists():
+            if not ((self.read_root or self.root) / path).exists():
                 raise ValueError(f"{path} is not there")
             index = self.add_document(Path(path).name, *self.psd_size)
             wanted = self.psd_layers or [("Fill 1", True), ("Picture", False)]
@@ -170,20 +202,31 @@ class FakePhotoCraft:
                 "selectionBounds": selection,
                 "layers": doc["layers"],
             }
+        if command == "prefs.get":
+            return self.integrations
         if command == "image.duplicate":
             src = self.docs[self.active]
             copy = {**src, "name": p["name"], "path": None, "revision": 1, "history": ["Open"], "undo": []}
+            if not self.duplicate_keeps_selection:
+                copy["selection"] = None
             copy["layers"] = [self._layer("Background", "Pixel")]
             copy["channels"] = list(src["channels"])
             self.docs.append(copy)
             self.active = len(self.docs) - 1
             return {"document": self.active, "name": p["name"]}
         if command == "select.saveSelection":
-            doc = self.docs[self.active]
-            if doc["selection"] is None:
+            source = self.docs[self.active]
+            if source["selection"] is None:
                 raise ValueError("no selection")
-            doc["channels"].append(p["name"])
-            return {"channel": len(doc["channels"]) - 1, "document": self.active, "name": p["name"]}
+            target = self.docs[p.get("document", self.active)]
+            if (target["width"], target["height"]) != (source["width"], source["height"]):
+                raise ValueError("the destination document must have the same size")
+            target["channels"].append(p["name"])
+            return {
+                "channel": len(target["channels"]) - 1,
+                "document": p.get("document", self.active),
+                "name": p["name"],
+            }
         if command == "image.crop":
             doc = self.docs[self.active]
             doc["width"], doc["height"], doc["selection"] = p["width"], p["height"], None

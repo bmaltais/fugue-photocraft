@@ -4,18 +4,26 @@ Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://
 
 The companion talks to PhotoCraft over its local control channel (`photocraft --control`) and to Fugue through its command line (`fugue canvas act`). Nothing runs inside PhotoCraft itself: its own plug-ins are sandboxed WebAssembly filters with no network or file access.
 
-Status: the core and the command line work, the five actions run, and `--json` gives a panel in Fugue everything it needs (bmaltais/fugue#847). Supports PhotoCraft 0.23.x on Linux.
+Status: the core and the command line work, the five actions run, and `--json` gives a panel in Fugue everything it needs (bmaltais/fugue#847). Supports PhotoCraft 0.24.x (nothing to start) and 0.23.x (through `launch`) on Linux.
 
 ## Use
 
-You need Python 3.13 or newer (standard library only), [uv](https://docs.astral.sh/uv/), PhotoCraft 0.23 and Fugue with the models of the actions you use (`fugue model get generative-fill`, and so on; `fugue canvas actions` says what each needs).
+You need Python 3.10 or newer (standard library only), [uv](https://docs.astral.sh/uv/), PhotoCraft 0.23 or 0.24 and Fugue with the models of the actions you use (`fugue model get generative-fill`, and so on; `fugue canvas actions` says what each needs).
+
+**PhotoCraft 0.24.** Turn on its agent connection once: close PhotoCraft, set `connectAgents = true` in the `[integrations]` section of its `config.toml`, and open it again. Nothing else. (0.24.0-rc.2's Preferences › AI Integrations saves a Control Port but does not turn the connection on, on Linux without the ArtCraft Launcher.) PhotoCraft then publishes where to reach it (`agent-connection.json` in its settings folder, `$PHOTOCRAFT_CONFIG_DIR` or `~/.config/photocraft`), and the companion finds a running PhotoCraft by that, with no `launch`. It uses the folders PhotoCraft gives agents (Preferences' read and write folders, else `Documents/ArtCraft/Agents/PhotoCraft`), in a `fugue-photocraft` subfolder of each that is removed again after the job. A PhotoCraft that is open but not letting programs in is reported as `agent_link_off`, with these steps as the reason.
+
+**PhotoCraft 0.23** has no such connection: `launch` starts it with the control channel on.
 
 ```sh
 uv sync                                   # once, in this folder
-uv run fugue-photocraft launch            # starts PhotoCraft with its control channel on
+uv run fugue-photocraft launch            # 0.23 only: starts PhotoCraft with its control channel on
 # in PhotoCraft: open a picture and select an area (any selection tool)
 uv run fugue-photocraft fill --prompt "a tall potted fern" [--seed 7]
 ```
+
+`python3 -m fugue_photocraft ...` runs the same command line, for a program that bundles the package.
+
+Both routes authenticate by challenge: the control token is never sent, and the companion checks PhotoCraft's proof that it holds the token before it answers, so whatever else holds the port gets nothing. A connection file left by a crashed PhotoCraft (its process gone, or nothing on its port) counts as not running.
 
 `fill` takes the active document's selection, hands the area and its surroundings to Fugue, and pastes Fugue's fill back as one new layer with a layer mask, exactly where it belongs. One undo (Ctrl+Z) removes it. Your layers are never touched.
 
@@ -70,8 +78,8 @@ Only the active document's picture area around the selection crosses over, so a 
  "selection": {"x": 520, "y": 240, "width": 200, "height": 330}, "reason": null, "code": null}
 ```
 
-- `reason` is plain words whenever there is something to fix, else `null`: not launched by us, PhotoCraft gone, an unsupported version (`connected` is false and `version` still names it), no document open, or no selection (`connected` is true, `selection` is `null`).
-- `code` is the stable form of `reason`, for a program: `null` when connected with a document and a selection, else one of `not_launched` (not started by `launch`), `not_answering` (gone, or no answer in 3 s), `unsupported_version`, `no_document`, `no_selection`, `refused` (PhotoCraft refused the document call, or answered in a way this companion cannot read). Match on `code`, never on the words of `reason`, which may change.
+- `reason` is plain words whenever there is something to fix, else `null`: no PhotoCraft to reach, PhotoCraft gone, an unsupported version (`connected` is false and `version` still names it), no document open, or no selection (`connected` is true, `selection` is `null`).
+- `code` is the stable form of `reason`, for a program: `null` when connected with a document and a selection, else one of `not_launched` (no PhotoCraft to reach: no agent link and not started by `launch`), `agent_link_off` (a PhotoCraft is running but is not letting programs in; the `reason` says how to), `not_answering` (gone, or no answer in 3 s), `unsupported_version`, `no_document`, `no_selection`, `refused` (PhotoCraft refused the document call, or answered in a way this companion cannot read). Match on `code`, never on the words of `reason`, which may change.
 - `document` and `selection` are `null` until there is one. Without `--json`, `status` prints the same as a sentence.
 
 `launch --json` prints `{"pid": 1234, "port": 41375}`, or `{"error": "plain words"}` and exits 1.

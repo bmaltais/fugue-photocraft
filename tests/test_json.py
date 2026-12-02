@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import fake_fugue
+import pytest
 from conftest import attach
 
 from fugue_photocraft import session
@@ -246,6 +247,7 @@ def test_the_failed_line_carries_where_a_kept_result_is():
     assert lines == [{"event": "failed", "reason": "edited meanwhile", "saved_to": "/x/result.psd"}]
 
 
+@pytest.mark.real_fugue
 def test_ctrl_c_ends_with_cancelled_and_exit_130(env, world, capsys):
     attach(env, world.server)
     world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])
@@ -265,6 +267,7 @@ def test_ctrl_c_ends_with_cancelled_and_exit_130(env, world, capsys):
     assert world.server.docs[0]["history"] == ["Open"]
 
 
+@pytest.mark.real_fugue
 def test_sampling_previews_are_reported_with_a_copy_of_each_frame(env, world, capsys):
     attach(env, world.server)
     world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])

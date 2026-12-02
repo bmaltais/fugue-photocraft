@@ -1,8 +1,9 @@
 """The command line: `launch`, `status`, `actions`, `run ACTION` and `fill --prompt TEXT` (a name for `run fill`),
-each with `--json` for a program that reads them.
+and for a job that made variations `pick`, `keep` and `discard`, each with `--json` for a program that reads them.
 
 With `--json` the one thing on stdout is JSON: an object for `status` and `launch`, a list for `actions`, one object
-per line for `run` and `fill`. What a person would read goes to stderr as before.
+per line for `run` and `fill`, one object for `pick`, `keep` and `discard`. What a person would read goes to stderr as
+before.
 """
 
 from __future__ import annotations
@@ -28,9 +29,11 @@ from .photocraft import PhotoCraft
 from .pipeline import Setup, run_job
 from .previews import Previews
 from .results import RESULTS, Handed
+from .variations import FAILED, Declined, Store, Variations
 
 EXIT_FAILED = 1
 EXIT_CANCELLED = 130
+COUNT_HELP = "how many variations to make, 1 to 4 for an action that can (default 1): one group of layers, one undo"
 
 
 def say(text: str) -> None:
@@ -78,13 +81,39 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("action", choices=list(ACTIONS), help="what to run")
     run.add_argument("--prompt", help="what to draw (for an action that takes a prompt)")
     run.add_argument("--seed", type=int, help="the random seed (default: Fugue picks one)")
+    run.add_argument("--count", type=int, default=1, help=COUNT_HELP)
     run.add_argument(
         "--input", action="append", default=[], type=name_value, metavar="NAME=VALUE", help="an input of the action"
     )
     fill = commands.add_parser("fill", help="fill the active document's selection from a prompt (`run fill`)")
     fill.add_argument("--prompt", required=True, help="what to draw in the selection")
     fill.add_argument("--seed", type=int, help="the random seed (default: Fugue picks one)")
-    for command in (launch, status, actions, run, fill):
+    fill.add_argument("--count", type=int, default=1, help=COUNT_HELP)
+    pick = commands.add_parser(
+        "pick",
+        help="show one variation of a job and hide the others",
+        description="Show variation INDEX of a job that made variations, and hide the others. Works while the "
+        "document is as the job left it.",
+    )
+    pick.add_argument("job", help="the job's name, from its `done` line")
+    pick.add_argument("index", type=int, help="the variation to show, from 1")
+    keep = commands.add_parser(
+        "keep",
+        help="keep one variation of a job as a layer of its own, or keep all",
+        description="Keep variation WHICH of a job that made variations: the others go, and the one stays as a plain "
+        "masked layer, in one history step from before the job. `all` leaves the group as it is. Works while the "
+        "document is as the job left it.",
+    )
+    keep.add_argument("job", help="the job's name, from its `done` line")
+    keep.add_argument("which", nargs="?", default="all", help="a variation from 1, or all (the default)")
+    discard = commands.add_parser(
+        "discard",
+        help="undo a job that made variations",
+        description="Take back everything a job that made variations did. Works while the document is as the job "
+        "left it.",
+    )
+    discard.add_argument("job", help="the job's name, from its `done` line")
+    for command in (launch, status, actions, run, fill, pick, keep, discard):
         command.add_argument("--json", action="store_true", help="print JSON for a program to read, not text")
     return parser
 
@@ -133,7 +162,9 @@ def cmd_actions(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     action = ACTIONS[getattr(args, "action", "fill")]
-    params = Params(prompt=args.prompt, seed=args.seed, inputs=dict(getattr(args, "input", [])))
+    params = Params(
+        prompt=args.prompt, seed=args.seed, inputs=dict(getattr(args, "input", [])), count=getattr(args, "count", 1)
+    )
     events = JsonLines() if args.json else None
     try:
         started = session_module.find(environ)
@@ -177,6 +208,7 @@ def _run(
             back=hand.back,
             results=session_module.results_dir(environ),
             say=say,
+            store=_store(environ),
         )
         if events:
             setup.on_state = lambda state: _state_event(state, events)
@@ -187,6 +219,10 @@ def _run(
             hand.tidy()
 
 
+def _store(environ: Mapping[str, str]) -> Store:
+    return Store(session_module.jobs_dir(environ), session_module.variations_dir(environ))
+
+
 def _state_event(state: State, events: Callable[[Mapping[str, Any]], None]) -> None:
     if state in (State.HANDING_OUT, State.GENERATING, State.HANDING_BACK):
         events({"event": "state", "state": state.name.lower()})
@@ -195,23 +231,88 @@ def _state_event(state: State, events: Callable[[Mapping[str, Any]], None]) -> N
 def report(job: Job, action: Action) -> int:
     if job.state is State.DONE:
         steps = ", ".join(f"{name} {seconds:.1f} s" for name, seconds in job.timings.items())
-        print(f"{RESULTS[action.result].done(Handed(job.layer, job.document))} ({steps})")
+        if job.variations:
+            print(variations_sentence(job) + f" ({steps})")
+        else:
+            print(f"{RESULTS[action.result].done(Handed(job.layer, job.document))} ({steps})")
         return 0
     say(f"{job.state.value.capitalize()}: {job.reason}")
     return EXIT_CANCELLED if job.state is State.CANCELLED else EXIT_FAILED
+
+
+def variations_sentence(job: Job) -> str:
+    count = len(job.variations)
+    seeds = ", ".join(str(each["seed"]) for each in job.variations if each["seed"] is not None)
+    return (
+        f'Done: {count} variations in one group, "{job.layer}", variation 1 shown (seeds {seeds}). Undo once removes '
+        f"them all. Job {job.id}: `fugue-photocraft pick {job.id} N` shows another, `keep {job.id} N` keeps only "
+        f"that one, `keep {job.id} all` keeps them all and `discard {job.id}` takes them back."
+    )
 
 
 def report_json(job: Job, events: Callable[[Mapping[str, Any]], None]) -> int:
     """The one ending line of a `run --json`, and the exit code."""
     if job.state is State.DONE:
         seconds = {k: job.timings.get(k) for k in ("out", "fugue", "back")}
-        events({"event": "done", "layer": job.layer, "document": job.document, "seconds": seconds})
+        done: dict[str, Any] = {"event": "done", "layer": job.layer, "document": job.document, "seconds": seconds}
+        if job.variations:
+            done.update(job=job.id, visible=job.visible, variations=job.variations)
+        events(done)
         return 0
     if job.state is State.CANCELLED:
         events({"event": "cancelled"})
         return EXIT_CANCELLED
     events({"event": "failed", "reason": job.reason, "saved_to": job.saved_to})
     return EXIT_FAILED
+
+
+def cmd_variation(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    """`pick`, `keep` and `discard`: one answer, a line of JSON or a sentence. 0 done, 1 refused."""
+    which: int | None = None
+    try:
+        if args.command == "keep" and args.which != "all":
+            try:
+                which = int(args.which)
+            except ValueError:
+                raise Declined(
+                    f'Keep which variation? Give its number from 1, or "all", not "{args.which}".', "bad_index"
+                ) from None
+        with session_module.connect(started := session_module.find(environ)) as client:
+            hand = session_module.hand_over(started, client, environ)
+            try:
+                commands = Variations(PhotoCraft(client, hand.subdir), _store(environ), hand.back)
+                if args.command == "pick":
+                    answer = commands.pick(args.job, args.index)
+                elif args.command == "keep":
+                    answer = commands.keep(args.job, which)
+                else:
+                    answer = commands.discard(args.job)
+            finally:
+                hand.tidy()
+    except (Declined, session_module.NotLaunched, ControlError) as error:
+        reason = str(error)
+        code = error.code if isinstance(error, Declined) else FAILED
+        if args.json:
+            print(json.dumps({"event": "failed", "reason": reason, "code": code}), flush=True)
+        else:
+            say(reason)
+        return EXIT_FAILED
+    print(json.dumps(answer) if args.json else variation_sentence(answer), flush=True)
+    return 0
+
+
+def variation_sentence(answer: Mapping[str, Any]) -> str:
+    if answer["event"] == "picked":
+        return f"Variation {answer['visible']} is shown; the others are hidden."
+    if answer["event"] == "discarded":
+        return "Done: the variations are gone and the document is as it was before the fill."
+    kept = answer["kept"]
+    if len(kept) > 1:
+        return f'Done: all {len(kept)} variations stay in the group "{answer["layer"]}".'
+    return (
+        f'Done: variation {kept[0]} is kept as the layer "{answer["layer"]}"; the others are gone. '
+        "Undo once removes it."
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -228,6 +329,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_status(args, environ)
         if args.command == "actions":
             return cmd_actions(args)
+        if args.command in ("pick", "keep", "discard"):
+            return cmd_variation(args, environ)
         return cmd_run(args, environ)
     except (session_module.NotLaunched, ControlError, FugueError) as error:
         say(str(error))

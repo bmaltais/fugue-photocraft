@@ -85,6 +85,16 @@ def results_dir(environ: Mapping[str, str]) -> Path:
     return _private_dir(cache_dir(environ) / "results")
 
 
+def jobs_dir(environ: Mapping[str, str]) -> Path:
+    """The records of jobs with variations, which `pick`, `keep` and `discard` act on."""
+    return _private_dir(runtime_dir(environ) / "jobs")
+
+
+def variations_dir(environ: Mapping[str, str]) -> Path:
+    """What a job with variations keeps until it is ended: Fugue's result and a picture of each variation."""
+    return _private_dir(cache_dir(environ) / "variations")
+
+
 def session_file(environ: Mapping[str, str]) -> Path:
     return runtime_dir(environ) / "session.json"
 

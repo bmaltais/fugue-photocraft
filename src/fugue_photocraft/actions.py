@@ -23,6 +23,7 @@ class Params:
     prompt: str | None = None
     seed: int | None = None
     inputs: Mapping[str, str] | None = None  # `--input name=value`, by name
+    count: int = 1  # how many variations to make
 
 
 @dataclass(frozen=True)
@@ -72,9 +73,11 @@ class Action:
     )
     on_layer: bool = False  # Fugue's action works on a layer and wants `--layer`
     document_name: str = ""  # the new document's name, for a result that is one: {name} and every input's name
+    count_max: int = 1  # how many variations one run can make; 1 for an action that makes one result
+    group: str = ""  # the name of the group several variations land in
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        row: dict[str, Any] = {
             "name": self.name,
             "fugue_action": self.fugue_action,
             "selection": self.selection,
@@ -83,6 +86,9 @@ class Action:
             "inputs": [item.as_json() for item in self.inputs],
             "result": self.result,
         }
+        if self.count_max > 1:  # absent for an action that makes one result: the panel shows no count control
+            row["count"] = {"max": self.count_max}
+        return row
 
     def values(self, params: Params) -> dict[str, str]:
         """The value of every input: what the person gave, else its default."""
@@ -95,6 +101,10 @@ class Action:
             return "There is no selection. Select an area in PhotoCraft first."
         if self.prompt == REQUIRED and not (params.prompt and params.prompt.strip()):
             return "This needs a prompt: give one with --prompt."
+        if params.count != 1 and not 1 <= params.count <= self.count_max:
+            if self.count_max == 1:
+                return f"{self.name.capitalize()} makes one result: leave --count out."
+            return f"--count is a number from 1 to {self.count_max}, not {params.count}."
         known = {item.name: item for item in self.inputs}
         for name in params.inputs or {}:
             if name not in known:
@@ -123,6 +133,8 @@ class Action:
             args += ["--prompt", params.prompt]
         if self.seed and params.seed is not None:
             args += ["--seed", str(params.seed)]
+        if params.count > 1:  # Fugue runs it N times: seeds s, s+1, ... when one was given, else a random one each
+            args += ["--count", str(params.count)]
         values = self.values(params)
         for item in self.inputs:
             args += item.fugue_args(values[item.name])
@@ -138,7 +150,16 @@ class Action:
 ACTIONS: dict[str, Action] = {
     action.name: action
     for action in (
-        Action("fill", "generative-fill", selection=REQUIRED, prompt=REQUIRED, seed=True, result="layer"),
+        Action(
+            "fill",
+            "generative-fill",
+            selection=REQUIRED,
+            prompt=REQUIRED,
+            seed=True,
+            result="layer",
+            count_max=4,
+            group="Generative Fill",
+        ),
         Action("remove", "remove", selection=REQUIRED, prompt=NONE, seed=True, result="layer"),
         Action(
             "expand",

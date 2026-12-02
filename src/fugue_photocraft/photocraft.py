@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,6 +10,25 @@ from .control import ControlClient, ControlError
 from .crop import Box
 
 SELECTION_CHANNEL = "fugue selection"
+
+
+# Fugue names variation n of N "<layer> (n of N)".
+VARIATION_SUFFIX = re.compile(r"\s*\((\d+) of (\d+)\)$")
+
+
+def in_variation_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` (top first, as `result_layers` gives them) as variation 1, 2, ... By the "(n of N)" each name ends with;
+    when the names do not say, by position: Fugue stacks each variation above the one before."""
+    found = [VARIATION_SUFFIX.search(str(row.get("name", ""))) for row in rows]
+    if all(found) and sorted(int(m.group(1)) for m in found if m) == list(range(1, len(rows) + 1)):
+        return [
+            row for _, row in sorted(zip((int(m.group(1)) for m in found if m), rows, strict=True), key=lambda p: p[0])
+        ]
+    return list(reversed(rows))
+
+
+def without_variation_suffix(name: str) -> str:
+    return VARIATION_SUFFIX.sub("", name)
 
 
 class DocumentMoved(Exception):
@@ -41,6 +61,12 @@ class DocState:
     def one_step_after(self, start: DocState) -> bool:
         """Whether this is `start` plus exactly one new history step. A full history drops its oldest as it grows."""
         return bool(self.history) and self.history == (start.history + self.history[-1:])[-len(self.history) :]
+
+
+@dataclass(frozen=True)
+class Pasted:
+    names: list[str]
+    ids: list[int]  # the ids the copies have in the document, top first
 
 
 class PhotoCraft:
@@ -82,7 +108,7 @@ class PhotoCraft:
         found = [d["index"] for d in documents if d["name"] == name]
         return int(found[-1]) if found else None
 
-    def _activate(self, index: int) -> None:
+    def activate(self, index: int) -> None:
         self.client.execute("document.activate", {"document": index})
 
     # --- the hand-over out
@@ -103,9 +129,9 @@ class PhotoCraft:
         if mask:
             # PhotoCraft 0.24's copy starts without the selection, so the person's document saves it into the copy
             # (as a channel, which a copy keeps), and only then is the copy the one worked on. 0.23 does the same.
-            self._activate(origin.index)
+            self.activate(origin.index)
             self.client.execute("select.saveSelection", {"name": SELECTION_CHANNEL, "document": int(made["document"])})
-            self._activate(int(made["document"]))
+            self.activate(int(made["document"]))
         if box != whole:
             self.client.execute("image.crop", {"x": box.x, "y": box.y, "width": box.width, "height": box.height})
         self.client.call("app.save", {"path": self.subdir + picture})
@@ -115,7 +141,7 @@ class PhotoCraft:
             )
             self.client.call("app.save", {"path": self.subdir + mask})
         self.close_scratch()
-        self._activate(origin.index)
+        self.activate(origin.index)
 
     # --- the hand-over back
 
@@ -153,8 +179,14 @@ class PhotoCraft:
             raise DocumentMoved(moved)
 
     def paste(
-        self, origin: DocState, source: int, rows: list[dict[str, Any]], offset: tuple[int, int], key: str | None = None
-    ) -> list[str]:
+        self,
+        origin: DocState,
+        source: int,
+        rows: list[dict[str, Any]],
+        offset: tuple[int, int],
+        key: str | None = None,
+        name: str | None = None,
+    ) -> Pasted:
         """Copy `rows` of the open result into the person's document. One `layer.copyToDocument` is one history step,
         mask included, so one undo takes it back; a `key` joins it to the step before that has the same key."""
         params: dict[str, Any] = {
@@ -165,12 +197,51 @@ class PhotoCraft:
         }
         if key:
             params["coalesce"] = key
-        self.client.execute("layer.copyToDocument", params)
-        return [str(row.get("name", "")) for row in rows]
+        if name:
+            params["name"] = name
+        copied = self.client.execute("layer.copyToDocument", params)
+        ids = [int(each) for each in (copied or {}).get("layers") or []]
+        return Pasted([name or str(row.get("name", "")) for row in rows], ids)
+
+    # --- variations: layers in a group, one of them shown
+
+    def group_variations(self, source: int, rows: list[dict[str, Any]], name: str) -> dict[str, Any]:
+        """In the open result (a scratch document, so none of this is the person's history): the first of `rows`
+        shown, the others hidden, all in one group called `name`. Returns the group's row."""
+        self.activate(source)
+        self.show_only(rows[0]["id"], [row["id"] for row in rows[1:]])
+        self.client.execute("layer.select", {"layers": [row["id"] for row in rows]})
+        made = self.client.execute("layer.groupLayers", {"name": name})
+        group = int((made or {}).get("layer", -1))
+        found = next((row for row in self.layers(source) if row.get("id") == group), None)
+        if found is None:
+            raise ControlError("PhotoCraft did not make the group for the variations.")
+        return found
+
+    def layers(self, document: int) -> list[dict[str, Any]]:
+        """Every layer of `document`, flat, groups before their members, top first."""
+        return list(self.client.execute("layer.list", {"document": document, "flat": True})["layers"])
+
+    def members(self, document: int, group: int) -> list[dict[str, Any]]:
+        """The layers directly inside the group `group` of `document`, top first."""
+        return [row for row in self.layers(document) if row.get("parent") == group]
+
+    def show_only(self, shown: int, hidden: list[int], key: str | None = None) -> None:
+        """Show layer `shown` and hide `hidden`, in the active document. With the `key` of a history step, the
+        visibility changes join that step instead of becoming steps of their own."""
+        for ids, visible in (([shown], True), (hidden, False)):
+            if ids:
+                params: dict[str, Any] = {"layers": ids, "visible": visible}
+                if key:
+                    params["coalesce"] = key
+                self.client.execute("layer.setProps", params)
+
+    def select_layer(self, layer: int) -> None:
+        self.client.execute("layer.select", {"layers": [layer]})  # not a history step
 
     def grow(self, origin: DocState, size: tuple[int, int], anchor: str, key: str) -> None:
         """Make the person's document `size` big, its picture held at `anchor`; the new area is transparent."""
-        self._activate(origin.index)
+        self.activate(origin.index)
         params = {
             "width": size[0],
             "height": size[1],
@@ -184,18 +255,22 @@ class PhotoCraft:
         for _ in range(steps):
             self.client.execute("edit.undo", {})
 
+    def redo(self, steps: int = 1) -> None:
+        for _ in range(steps):
+            self.client.execute("edit.redo", {})
+
     def open_as_new_document(self, source: int, name: str) -> None:
         """Make an unsaved document `name` of the open result, leave it active and close the result."""
-        self._activate(source)
+        self.activate(source)
         self.client.execute("image.duplicate", {"name": name, "mergedOnly": True})
         self.close_scratch()
         index = self._index_of(name)
         if index is not None:
-            self._activate(index)
+            self.activate(index)
 
     def finish_paste(self, origin: DocState) -> None:
         self.close_scratch()
-        self._activate(origin.index)
+        self.activate(origin.index)
 
     # --- tidying
 
@@ -211,4 +286,4 @@ class PhotoCraft:
         """Leave PhotoCraft as the job found it: scratch documents closed, the person's document active."""
         self.close_scratch()
         if origin is not None and self._index_of(origin.name) is not None:
-            self._activate(origin.index)
+            self.activate(origin.index)

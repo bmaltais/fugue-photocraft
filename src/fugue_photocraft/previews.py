@@ -4,6 +4,10 @@
 the run's folder, written again for every frame, so a reader that opened it a moment late would see the next one.
 Each frame is looked up in the run's events (`fugue runs events`) and copied to a file of its own in the exchange
 folder. The events also give the sampler's progress right after the frame, which says how far along it is.
+
+With Count N Fugue queues N runs at once and works through them in order, and its lines begin "[n of N] ". The frames
+are then numbered within each variation, each variation's run is the nth of the new runs (their ids sort in the order
+they were queued), and each event says which variation it is for.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from typing import Any
 
 from .fugue import Fugue, FugueError
 
-FRAME = re.compile(r"^(?:\[\d+ of \d+\] )?(\S+) preview frame$")
+FRAME = re.compile(r"^(?:\[(\d+) of (\d+)\] )?(\S+) preview frame$")
 LOOKS = (0.0, 0.1, 0.1, 0.2, 0.3)  # seconds to wait before each look: the event can trail the stderr line
 
 
@@ -34,7 +38,9 @@ class Previews:
         self._report = report
         self._known: set[str] = set()  # the runs that were there before this one
         self._run: str | None = None
-        self._seen = 0
+        self._seen = 0  # frames of the variation being drawn
+        self._variation = 1
+        self._variations = 1
         self._listening = False
         self.names: list[str] = []  # the copies made, in the exchange folder; the job deletes them when it ends
 
@@ -55,11 +61,18 @@ class Previews:
         found = FRAME.match(line)
         if not (found and self._listening):
             return
+        variation, variations = int(found.group(1) or 1), int(found.group(2) or 1)
+        if variation != self._variation:  # the next variation's run: its frames are counted from 1 again
+            self._variation, self._seen, self._run = variation, 0, None
+        self._variations = variations
         self._seen += 1
         step, total, preview = self._seen, None, None
         with contextlib.suppress(FugueError, OSError, KeyError, ValueError, TypeError):
-            total, preview = self._look(found.group(1), step)
-        self._report({"event": "progress", "step": step, "of": total, "preview": preview})
+            total, preview = self._look(found.group(3), step)
+        event: dict[str, Any] = {"event": "progress", "step": step, "of": total, "preview": preview}
+        if variations > 1:
+            event.update(variation=variation, variations=variations)
+        self._report(event)
 
     def _look(self, node: str, step: int) -> tuple[int | None, str | None]:
         """The estimated number of frames and the copy of frame number `step`, or None for what Fugue did not say."""
@@ -98,7 +111,16 @@ class Previews:
         return events[frames[step - 1]], events[frames[step - 1] + 1 :]
 
     def _find_run(self, node: str) -> str | None:
-        """The new run that shows previews of `node`: the one this `canvas act` started."""
+        """The new run that shows previews of `node`: the one this `canvas act` started, or with variations, the one
+        of the variation being drawn."""
+        if self._variations > 1:
+            new = sorted(str(row["id"]) for row in self._fugue.query(["runs", "list"]).get("runs", []))
+            new = [run for run in new if run not in self._known]
+            if len(new) < self._variation:
+                return None
+            events = self._fugue.query(["runs", "events", new[self._variation - 1]]).get("events", [])
+            shows = any(e.get("event") == "node.preview" and e.get("node") == node for e in events)
+            return new[self._variation - 1] if shows else None
         for row in self._fugue.query(["runs", "list"]).get("runs", []):
             run = str(row["id"])
             if run in self._known:
@@ -110,7 +132,8 @@ class Previews:
 
     def _copy(self, source: Path, step: int) -> str | None:
         """The frame as it is now, in a file that will not change: written beside, then renamed into place."""
-        target = self._folder / f"fp-{self._tag}-preview-{step}.png"
+        which = f"{self._variation}-" if self._variations > 1 else ""
+        target = self._folder / f"fp-{self._tag}-preview-{which}{step}.png"
         partial = target.with_name(target.name + ".part")
         try:
             shutil.copyfile(source, partial)

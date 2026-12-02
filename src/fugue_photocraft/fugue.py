@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 KILL_AFTER = 30.0  # seconds after a cancel before Fugue is made to stop
@@ -124,19 +125,40 @@ class Fugue:
             raise Cancelled
         return self._data("".join(out), process.returncode, tail)
 
+    def pictures_of(self, canvas: str, layers: list[str], paths: list[Path], width: int) -> list[str | None]:
+        """A picture of the canvas with only `layers[i]` of `layers` shown, saved as `paths[i]`, `width` px wide.
+
+        The canvas is changed (which layer is shown), so this is for the end of a job. A picture Fugue could not make
+        is None; Fugue stopping or being cancelled is not swallowed.
+        """
+        made: list[str | None] = []
+        for shown, path in zip(layers, paths, strict=True):
+            try:
+                self.run(["canvas", "layer", "set", canvas, *layers, "--visible", "false"])
+                self.run(["canvas", "layer", "set", canvas, shown, "--visible", "true"])
+                self.run(["canvas", "export", canvas, str(path), "--width", str(width)])
+                made.append(str(path))
+            except FugueError:
+                made.append(None)
+        return made
+
     def query(self, args: list[str], timeout: float = 10.0) -> dict[str, Any]:
         """A short read-only call (`runs list`): `fugue <args> --json`, its `data`, no cancel. Raise FugueError."""
         try:
-            done = subprocess.run(
-                [self.binary, *args, "--json"],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                start_new_session=True,
-            )
+            done = self._capture(args, timeout)
         except (OSError, subprocess.SubprocessError) as error:
             raise FugueError(f"Fugue could not be asked ({error}).") from error
         return self._data(done.stdout, done.returncode, done.stderr.splitlines()[-1:])
+
+    def _capture(self, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        """`fugue <args> --json` run to its end: the one place the short calls start a process (tests replace it)."""
+        return subprocess.run(
+            [self.binary, *args, "--json"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            start_new_session=True,
+        )
 
     def remove_canvas(self, canvas: str) -> None:
         """Delete the canvas a job made, so fills do not pile up in the person's canvas list.
@@ -146,13 +168,7 @@ class Fugue:
         that is said once.
         """
         try:
-            done = subprocess.run(
-                [self.binary, "canvas", "rm", canvas, "--json"],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                start_new_session=True,
-            )
+            done = self._capture(["canvas", "rm", canvas], 30)
             reply = json.loads(done.stdout)
         except (OSError, ValueError, subprocess.SubprocessError):
             self._say_kept(f"Could not remove the canvas {canvas} from Fugue; it stays.")

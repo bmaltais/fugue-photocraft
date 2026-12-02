@@ -14,12 +14,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 import fake_fugue
 import fake_photocraft_bin
 from fake_photocraft import TOKEN, FakePhotoCraft
+from inprocess_fugue import FakeFugue
 
-from fugue_photocraft import session
+from fugue_photocraft import cli, session
 from fugue_photocraft.control import ControlClient
 from fugue_photocraft.fugue import Fugue
 from fugue_photocraft.photocraft import PhotoCraft
 from fugue_photocraft.pipeline import Setup
+from fugue_photocraft.variations import Store, Variations
 
 
 @dataclass
@@ -30,13 +32,23 @@ class World:
     exchange: Path
     results: Path
     said: list[str]
+    store: Store
+
+    def variations(self) -> Variations:
+        """pick, keep and discard on this world's PhotoCraft, opening files from the exchange folder."""
+        return Variations(self.setup.pc, self.store, self.exchange)
 
     def fugue_calls(self) -> list[list[str]]:
         return fake_fugue.calls(self.fugue_home)
 
 
+def fugue_class(request: pytest.FixtureRequest) -> type[Fugue]:
+    """Fugue answered in process, unless the test is marked real_fugue and wants the fake as a process."""
+    return Fugue if request.node.get_closest_marker("real_fugue") else FakeFugue
+
+
 @pytest.fixture
-def world(tmp_path: Path) -> Iterator[World]:
+def world(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[World]:
     exchange = tmp_path / "exchange"
     exchange.mkdir()
     server = FakePhotoCraft(exchange)
@@ -46,13 +58,15 @@ def world(tmp_path: Path) -> Iterator[World]:
     said: list[str] = []
     setup = Setup(
         pc=PhotoCraft(client),
-        fugue=Fugue(str(binary), echo=said.append),
+        fugue=fugue_class(request)(str(binary), echo=said.append),
         exchange=exchange,
         results=tmp_path / "results",
         say=said.append,
+        store=Store(tmp_path / "jobs", tmp_path / "kept"),
     )
     setup.results.mkdir()
-    yield World(server, fugue_home, setup, exchange, setup.results, said)
+    assert setup.store is not None
+    yield World(server, fugue_home, setup, exchange, setup.results, said, setup.store)
     client.close()
     server.close()
 
@@ -64,7 +78,7 @@ def no_photocraft_process(monkeypatch):
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, request):
     """A person's environment with private runtime and cache folders, and fake photocraft and fugue."""
     runtime, cache = tmp_path / "run", tmp_path / "cache"
     runtime.mkdir(mode=0o700)
@@ -78,6 +92,8 @@ def env(tmp_path, monkeypatch):
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
     }
+    if not request.node.get_closest_marker("real_fugue"):
+        monkeypatch.setattr(cli, "Fugue", FakeFugue)
     for key in ("PHOTOCRAFT_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DOCUMENTS_DIR"):
         monkeypatch.delenv(key, raising=False)  # the person's own settings are never the test's
     for key, value in values.items():

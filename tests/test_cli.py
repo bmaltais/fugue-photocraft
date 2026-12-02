@@ -126,6 +126,7 @@ def test_fill_without_fugue_says_so(env, world, monkeypatch, capsys):
     assert "no `fugue` on PATH" in capsys.readouterr().err
 
 
+@pytest.mark.real_fugue
 def test_ctrl_c_exits_130_and_leaves_the_document_as_it_was(env, world, capsys):
     attach(env, world.server)
     world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])

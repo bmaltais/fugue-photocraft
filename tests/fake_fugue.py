@@ -3,6 +3,9 @@
 `home/mode` picks what `canvas act` does: ok, model_missing, slow, or previews (it writes `home/frames` preview frames
 over one file, each with the events and stderr line the real one gives, and `runs list` and `runs events` show them;
 `home/quiet` leaves the events out).
+
+`--count N` is Fugue's Count N: N runs (run-1 to run-N, seeds `--seed` + n or 100 + n), "Fill 1 (n of N)" layers, and
+with previews each variation's frames come under "[n of N] ". `canvas layer set` and a PNG export work too.
 """
 
 from __future__ import annotations
@@ -41,26 +44,31 @@ if sub == "import":
 elif sub == "runs":
     events = home / "events.jsonl"
     lines = [json.loads(line) for line in events.read_text().splitlines()] if events.exists() else []
+    runs = sorted({{line["run"] for line in lines}})
     if args[1] == "list":
-        reply({{"runs": [{{"id": "run-1", "status": "running"}}] if lines else []}})
-    if args[1] == "events" and args[2] == "run-1" and lines:
-        reply({{"events": lines}})
+        reply({{"runs": [{{"id": run, "status": "running"}} for run in reversed(runs)]}})  # newest first, as Fugue's
+    if args[1] == "events" and args[2] in runs:
+        reply({{"events": [line for line in lines if line["run"] == args[2]]}})
     fail("not_found", "no such run")
 elif sub == "act":
+    count = int(args[args.index("--count") + 1]) if "--count" in args else 1
+    seed = int(args[args.index("--seed") + 1]) if "--seed" in args else None
     if mode == "previews":
         frames = int((home / "frames").read_text()) if (home / "frames").exists() else 4
-        path = home / "run-1-preview.png"
-        for k in range(1, frames + 1):
-            path.write_bytes(("frame %d" % k).encode())
-            with (home / "events.jsonl").open("a") as log:  # no `home/quiet`: Fugue wrote its events
-                image = {{"format": "png", "path": str(path)}}
-                for event in () if (home / "quiet").exists() else (
-                    {{"event": "node.preview", "node": "sample", "run": "run-1", "image": image}},
-                    {{"event": "node.progress", "node": "sample", "run": "run-1", "value": k / frames}},
-                ):
-                    log.write(json.dumps(event) + "\\n")
-            print("sample preview frame", file=sys.stderr, flush=True)
-            time.sleep(0.3)  # long enough for a reader to take its copy before the next frame replaces the file
+        for n in range(1, count + 1):
+            path = home / ("run-%d-preview.png" % n)
+            prefix = "[%d of %d] " % (n, count) if count > 1 else ""
+            for k in range(1, frames + 1):
+                path.write_bytes((("run %d " % n if count > 1 else "") + "frame %d" % k).encode())
+                with (home / "events.jsonl").open("a") as log:  # no `home/quiet`: Fugue wrote its events
+                    image = {{"format": "png", "path": str(path)}}
+                    for event in () if (home / "quiet").exists() else (
+                        {{"event": "node.preview", "node": "sample", "run": "run-%d" % n, "image": image}},
+                        {{"event": "node.progress", "node": "sample", "run": "run-%d" % n, "value": k / frames}},
+                    ):
+                        log.write(json.dumps(event) + "\\n")
+                print(prefix + "sample preview frame", file=sys.stderr, flush=True)
+                time.sleep(0.3)  # long enough for a reader to take its copy before the next frame replaces the file
         (home / "events.jsonl").unlink(missing_ok=True)
     if mode == "model_missing":
         fail("model_missing", "The model flux-2-klein is not on this machine.", "Run fugue model get generative-fill")
@@ -74,17 +82,25 @@ elif sub == "act":
     if (home / "act_error").exists():
         fail(*json.loads((home / "act_error").read_text()))
     made = {{"canvas": args[2], "status": "ok", "layers": [{{"name": "Fill 1", "visible": True}}]}}
+    if count > 1:
+        made["layers"] = [{{"name": "Fill 1 (%d of %d)" % (n, count), "visible": n == 1}} for n in range(1, count + 1)]
+        first = seed if seed is not None else 100
+        made["runs"] = [{{"run": "run-%d" % n, "seed": first + n - 1}} for n in range(1, count + 1)]
     if args[3] in ("upscale", "upscale-best-detail"):
         made["canvases"] = ["canvas-2"]
     reply(made)
 elif sub == "layer rename":
+    reply({{"canvas": args[3]}})
+elif sub == "layer set":
+    if (home / "layer_set_error").exists():
+        fail("usage", "no such layer")
     reply({{"canvas": args[3]}})
 elif sub == "rm":
     if (home / "rm_mode").exists() and (home / "rm_mode").read_text().strip() == "old":
         fail("usage", "Unknown command: canvas rm")
     reply({{"canvas": args[2]}})
 elif sub == "export":
-    Path(args[3]).write_bytes(b"psd")
+    Path(args[3]).write_bytes(b"png" if args[3].endswith(".png") else b"psd")
     reply({{"path": args[3]}})
 fail("usage", "unexpected " + " ".join(args))
 """

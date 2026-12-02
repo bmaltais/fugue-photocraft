@@ -1,6 +1,6 @@
 # fugue-photocraft
 
-Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://github.com/storytold/photocraft): select an area, give a prompt, and the result comes back as one masked layer that one undo removes. Fill, Remove, Expand, Upscale and Cutout are there.
+Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://github.com/storytold/photocraft): select an area, give a prompt, and the result comes back as one masked layer that one undo removes. Fill, Remove, Expand, Upscale and Cutout are there, and a fill can make up to 4 variations to choose from.
 
 The companion talks to PhotoCraft over its local control channel (`photocraft --control`) and to Fugue through its command line (`fugue canvas act`). Nothing runs inside PhotoCraft itself: its own plug-ins are sandboxed WebAssembly filters with no network or file access.
 
@@ -40,12 +40,13 @@ Both routes authenticate by challenge: the control token is never sent, and the 
 
 | Action | Selection | Prompt | Inputs (default first) | What comes back |
 | --- | --- | --- | --- | --- |
-| `fill` | required | required | | one masked layer |
+| `fill` | required | required | | one masked layer; `--count 2` to `4`: that many, in one group |
 | `remove` | required | no | | one masked layer, the selection filled from its surroundings |
 | `expand` | ignored | optional | `side` right, left, top, bottom; `amount` 25%, 50% | the picture grows on that side; the new area and its seam are one new layer |
 | `upscale` | ignored | no | `method` fast, best; `scale` 2x, 4x (fast) or 2x, 3x (best) | a new document, "NAME (upscaled 2x)"; the original is untouched |
 | `cutout` | optional | no | | one masked layer: Fugue's Remove Background on the selection, or on the whole picture without one |
 
+- `--count N` (`fill` only, 1 to 4, default 1) makes N variations in one job: see [Variations](#variations). `actions --json` says which rows take it: such a row has `"count": {"max": 4}`, the others have no `count` key. A count the row does not take is refused in words.
 - A selection that an action ignores is left alone. A prompt or a seed given to an action that takes none is ignored.
 - **One undo.** Fill, Remove and Cutout add one history step. Expand is also one step: the canvas resize and the layer paste share a `coalesce` key, which PhotoCraft joins into one step, and if PhotoCraft ever kept them as two, the companion undoes both and fails rather than leave two steps. One undo restores the size, the layers and the selection. Upscale changes nothing in the original.
 - Only a selection bounds the hand-over (the selection plus 256 px); Expand, Upscale and a whole-picture Cutout hand over the whole picture.
@@ -66,6 +67,18 @@ An input can carry more, as data: `method` has `"fugue_actions": {"fast": "upsca
 `result` is `layer`, `grow` or `document`. `run ACTION --json` sends the events below; its `done` line is `{"event": "done", "layer": NAME or null, "document": NAME or null, "seconds": {...}}`.
 
 Only the active document's picture area around the selection crosses over, so a 12 MP picture costs about 3 s over Fugue's own run. Each job makes a canvas in Fugue's own canvas store (two for Upscale, which makes a canvas of its own) and removes it again with `fugue canvas rm` when the job ends, however it ends. A Fugue older than that command keeps them (the companion says so once on stderr), and they can be deleted from Fugue's window.
+
+## Variations
+
+`fill --prompt TEXT --count 3` makes three variations with one Fugue job (`fugue canvas act --count 3`: three runs of the same selection, one after the other on the GPU) and lands them as **one group** of masked layers named after the action, "Generative Fill", in **one history step**: one undo removes all three. Variation 1 is shown and the others are hidden. Each layer is named by Fugue, "Fill 1 (2 of 3)".
+
+- **Seeds.** Fugue gives each variation its own: with `--seed 7` they are 7, 8, 9; without, each is random. The seeds are in the `done` line.
+- **`pick JOB N`** shows variation N and hides the others, and selects its layer. The visibility edits carry the job's history-step key, which PhotoCraft joins to the job's own step, so a pick adds no history (measured on PhotoCraft 0.24.0-rc.2: history stays `Open, ..., Duplicate Layer` through any number of picks). PhotoCraft forgets the key when the person undoes or redoes in between: the next pick then adds one `Layer Visibility` step, which later picks join, and the job's record follows the history. `discard` and `keep` undo every step the job and its picks took, so one command still takes it all back.
+- **`keep JOB N`** keeps only variation N, as if the job had made one: the job is undone and that variation lands as one plain masked layer in one step, named without the "(n of N)". **`keep JOB all`** (the default without N) leaves the group as it is and ends the job.
+- **`discard JOB`** undoes the job.
+- All three work **only while the document is as the job left it**: the document the job ran on is the active one, its history is exactly as the job (and its picks) left it, and the group and its layers are all still there. Anything else is refused in words (code `moved`) and nothing is changed: the person's own undo and layers still work. A click on a layer does not count as a change (it is not a history step); a brush stroke, a visibility change PhotoCraft records, or any other edit does. A `keep` or `discard` that cannot take the document back to where the job began redoes what it undid and refuses.
+- The job is **kept for a day** (or until it is ended): a small record in `$XDG_RUNTIME_DIR/fugue-photocraft/jobs/JOB.json`, and in `$XDG_CACHE_HOME/fugue-photocraft/variations/JOB/` Fugue's result (`result.psd`, which `keep N` lands from) and a picture of each variation (`preview-N.png`, 320 px wide, the picture as it is with only that variation shown). `keep` and `discard` clear them at once; the next job with variations clears any that are a day old.
+- Text mode prints a sentence with the job's name and the commands. `pick`, `keep` and `discard` take `--json`: one line, `{"event": "picked", "job": JOB, "visible": 2}`, `{"event": "kept", "job": JOB, "kept": [2], "layer": "Fill 1"}` (`kept` is `[1, 2, 3]` and `layer` the group's name for `all`), `{"event": "discarded", "job": JOB}`, or exit 1 and `{"event": "failed", "reason": "plain words", "code": CODE}` with `code` one of `unknown_job` (ended, too old, or not a job name), `moved`, `bad_index` or `failed`.
 
 ## JSON interface
 
@@ -96,12 +109,23 @@ Only the active document's picture area around the selection crosses over, so a 
 
 - `state` is `handing_out`, `generating` or `handing_back`, one line at each change of the job's state.
 - `progress` comes for each preview frame of the sampling. Fugue says only "preview frame", so `step` is the frame's number, and `of` is the number of frames expected, worked out from how far Fugue says the sampler is (frame 1 at 25% makes 4). `of` is `null` when Fugue did not say. `preview` is a copy of the frame in the exchange folder, a file of its own that never changes under the reader; `null` when the frame could not be found. The copies are deleted when the job ends, so read a frame when its line arrives.
+- **With `--count N` (N above 1)** the sampling lines say which variation they are for: `{"event": "progress", "variation": 2, "variations": 3, "step": 1, "of": 4, "preview": ...}` (`step` and `of` count the frames of that variation; the frame copies are named after the variation, and a reader that only wants the newest picture takes each line's `preview`). The `done` line gains the job and the variations, and its `layer` is the group's name:
+
+  ```json
+  {"event": "done", "layer": "Generative Fill", "document": null, "seconds": {"out": 0.7, "fugue": 31.2, "back": 0.9},
+   "job": "3fa9c1", "visible": 1,
+   "variations": [{"index": 1, "layer": "Fill 1 (1 of 3)", "preview": "/home/me/.cache/fugue-photocraft/variations/3fa9c1/preview-1.png", "seed": 7},
+                  {"index": 2, "layer": "Fill 1 (2 of 3)", "preview": ".../preview-2.png", "seed": 8},
+                  {"index": 3, "layer": "Fill 1 (3 of 3)", "preview": ".../preview-3.png", "seed": 9}]}
+  ```
+
+  `job` is what `pick`, `keep` and `discard` take; `visible` is the shown variation (1). A `preview` is `null` for a picture Fugue could not make. With no count, or a count of 1, the lines are exactly as above, with no `job`, `visible` or `variations`.
 - Exactly one line ends the job: `done` (with the pasted layer's or the new document's name and the seconds each part took), `failed` (`reason` in plain words; `saved_to` is where Fugue's result was kept when the document changed under the job, else `null`), or `cancelled`. A `run` that cannot start at all (PhotoCraft not launched, no Fugue) gives just `failed`.
 - Exit codes are the same as without `--json`: 0, 1, 2 for bad arguments (nothing is printed to stdout then), 130 cancelled. SIGINT or SIGTERM cancels.
 
 ## How it works
 
-`ACTIONS` (src/fugue_photocraft/actions.py) is the table above: one row per action, with what it needs, its inputs and the `fugue canvas act` arguments they become. A new action is a new row. What a result becomes in PhotoCraft is one handler per `result` kind (`results.py`: `layer`, `grow`, `document`). A job is a state machine (`job.py`): idle, handing out, generating, handing back, done, failed, cancelled; the JSON `state` lines are its transitions. `previews.py` turns Fugue's "preview frame" lines into the progress lines: it finds the run among `fugue runs list`, reads `fugue runs events <run>` for the frame's file and the sampler's progress, and copies the file. The crop (`crop.py`) is the selection grown by 256 px, the largest context Fugue itself uses, so Fugue sees the same area it would in the whole picture and the fill is the same.
+`ACTIONS` (src/fugue_photocraft/actions.py) is the table above: one row per action, with what it needs, its inputs, whether it takes a count (`count_max`) and the `fugue canvas act` arguments they become. A new action is a new row. What a result becomes in PhotoCraft is one handler per `result` kind (`results.py`: `layer`, `grow`, `document`). A job is a state machine (`job.py`): idle, handing out, generating, handing back, done, failed, cancelled; the JSON `state` lines are its transitions. `variations.py` keeps a job's record and does `pick`, `keep` and `discard` on it. The group is made in the scratch document that holds Fugue's result, not in the person's, so the hand-back is the same one `layer.copyToDocument` as for a single layer. `previews.py` turns Fugue's "preview frame" lines into the progress lines: it finds the run among `fugue runs list`, reads `fugue runs events <run>` for the frame's file and the sampler's progress, and copies the file. The crop (`crop.py`) is the selection grown by 256 px, the largest context Fugue itself uses, so Fugue sees the same area it would in the whole picture and the fill is the same.
 
 ## Develop
 

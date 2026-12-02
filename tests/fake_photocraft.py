@@ -7,6 +7,7 @@ the selection and becomes the active document, as there.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -41,7 +42,8 @@ class FakePhotoCraft:
         self.docs: list[dict[str, Any]] = []
         self.active = 0
         self.psd_size = (100, 100)  # what a file opened by app.open measures
-        self.psd_layers: list[tuple[str, bool]] | None = None  # (name, has a mask), top first; default: Fill 1, Picture
+        # (name, has a mask[, shown]), top first; default: Fill 1, Picture
+        self.psd_layers: list[tuple[Any, ...]] | None = None
         self.integrations: dict[str, Any] = {
             "allowAgentControl": True,
             "connectAgents": True,
@@ -93,6 +95,8 @@ class FakePhotoCraft:
                 "channels": [],
                 "layers": [self._layer("Background", "Pixel")],
                 "undo": [],
+                "redo": [],
+                "selected": [],
                 "coalesce": None,
             }
         )
@@ -114,14 +118,42 @@ class FakePhotoCraft:
     def _record(self, doc: dict[str, Any], label: str, key: str | None) -> None:
         """One history step for an edit, unless its `coalesce` key joins it to the step before."""
         if not (self.coalesce and key and doc["coalesce"] == key):
-            doc["undo"].append((doc["width"], doc["height"], list(doc["layers"]), doc["selection"]))
+            doc["undo"].append((doc["width"], doc["height"], copy.deepcopy(doc["layers"]), doc["selection"]))
             doc["history"].append(label)
+            doc["redo"] = []
         doc["revision"] += 1
         doc["coalesce"] = key
 
-    def _layer(self, name: str, kind: str, *, mask: bool = False) -> dict[str, Any]:
+    def _layer(
+        self, name: str, kind: str, *, mask: bool = False, visible: bool = True, children: list[Any] | None = None
+    ) -> dict[str, Any]:
         self._next_layer += 1
-        return {"id": self._next_layer, "name": name, "kind": kind, "hasMask": mask}
+        return {
+            "id": self._next_layer,
+            "name": name,
+            "kind": kind,
+            "hasMask": mask,
+            "visible": visible,
+            "children": children or [],
+        }
+
+    def _walk(self, layers: list[dict[str, Any]], depth: int = 0, parent: int | None = None) -> Any:
+        """Every layer, groups before their members, top first, with its depth and parent."""
+        for layer in layers:
+            yield layer, depth, parent
+            yield from self._walk(layer["children"], depth + 1, layer["id"])
+
+    def _find(self, doc: dict[str, Any], layer_id: int) -> dict[str, Any]:
+        for layer, _, _ in self._walk(doc["layers"]):
+            if layer["id"] == layer_id:
+                return layer
+        raise ValueError(f"no such layer {layer_id}")
+
+    def _copy_layer(self, layer: dict[str, Any]) -> dict[str, Any]:
+        children = [self._copy_layer(each) for each in layer["children"]]
+        return self._layer(
+            layer["name"], layer["kind"], mask=layer["hasMask"], visible=layer["visible"], children=children
+        )
 
     # --- protocol
 
@@ -189,7 +221,10 @@ class FakePhotoCraft:
                 raise ValueError(f"{path} is not there")
             index = self.add_document(Path(path).name, *self.psd_size)
             wanted = self.psd_layers or [("Fill 1", True), ("Picture", False)]
-            self.docs[index]["layers"] = [self._layer(name, "Pixel", mask=mask) for name, mask in wanted]
+            self.docs[index]["layers"] = [
+                self._layer(name, "Pixel", mask=mask, visible=(shown[0] if shown else True))
+                for name, mask, *shown in wanted
+            ]
             return {"name": Path(path).name, "path": path, "warnings": []}
         raise KeyError(method)
 
@@ -213,12 +248,12 @@ class FakePhotoCraft:
             return self.integrations
         if command == "image.duplicate":
             src = self.docs[self.active]
-            copy = {**src, "name": p["name"], "path": None, "revision": 1, "history": ["Open"], "undo": []}
+            made = {**src, "name": p["name"], "path": None, "revision": 1, "history": ["Open"], "undo": [], "redo": []}
             if not self.duplicate_keeps_selection:
-                copy["selection"] = None
-            copy["layers"] = [self._layer("Background", "Pixel")]
-            copy["channels"] = list(src["channels"])
-            self.docs.append(copy)
+                made["selection"] = None
+            made["layers"] = [self._layer("Background", "Pixel")]
+            made["channels"] = list(src["channels"])
+            self.docs.append(made)
             self.active = len(self.docs) - 1
             return {"document": self.active, "name": p["name"]}
         if command == "select.saveSelection":
@@ -255,19 +290,57 @@ class FakePhotoCraft:
             self.active = min(self.active, len(self.docs) - 1) if self.active != index else max(0, index - 1)
             return None
         if command == "layer.list":
-            return {"layers": [{**layer, "depth": 0} for layer in self.docs[p["document"]]["layers"]]}
+            return {
+                "layers": [
+                    {
+                        "id": layer["id"],
+                        "name": layer["name"],
+                        "kind": layer["kind"],
+                        "hasMask": layer["hasMask"],
+                        "visible": layer["visible"],
+                        "depth": depth,
+                        "parent": parent,
+                    }
+                    for layer, depth, parent in self._walk(self.docs[p["document"]]["layers"])
+                ]
+            }
         if command == "layer.copyToDocument":
             source, target = self.docs[p["source"]], self.docs[p["document"]]
             wanted = [layer for layer in source["layers"] if layer["id"] in p["layers"]]
             if len(wanted) != len(p["layers"]):
                 raise ValueError("no such layer")
             self._record(target, "Copy layer", p.get("coalesce"))
-            target["layers"] = [
-                *[self._layer(layer["name"], "Pixel", mask=layer["hasMask"]) for layer in wanted],
-                *target["layers"],
-            ]
+            copies = [self._copy_layer(layer) for layer in wanted]
+            if p.get("name") and len(copies) == 1:
+                copies[0]["name"] = p["name"]
+            target["layers"] = [*copies, *target["layers"]]
             self.pasted_at.append(p.get("offset"))
-            return {"layers": [layer["id"] for layer in target["layers"][: len(wanted)]]}
+            return {"layers": [layer["id"] for layer in copies]}
+        if command == "layer.select":
+            doc = self.docs[self.active]
+            doc["selected"] = list(p["layers"])
+            doc["revision"] += 1  # a click on a layer is not a history step, but it is a new revision
+            return {"selected": doc["selected"]}
+        if command == "layer.groupLayers":
+            doc = self.docs[self.active]
+            chosen = [layer for layer in doc["layers"] if layer["id"] in doc["selected"]]
+            if not chosen:
+                raise ValueError("no layers selected")
+            self._record(doc, "Group Layers", None)
+            group = self._layer(p.get("name", "Group"), "Group", children=chosen)
+            at = doc["layers"].index(chosen[0])
+            doc["layers"] = [layer for layer in doc["layers"] if layer not in chosen]
+            doc["layers"].insert(at, group)
+            return {"layer": group["id"]}
+        if command == "layer.setProps":
+            doc = self.docs[self.active]
+            ids = p.get("layers") or [p["layer"]]
+            changed = [self._find(doc, each) for each in ids]
+            self._record(doc, "Layer Visibility", p.get("coalesce"))
+            for layer in changed:
+                if "visible" in p:
+                    layer["visible"] = bool(p["visible"])
+            return None
         if command == "image.canvasSize":
             doc = self.docs[self.active]
             self._record(doc, "Canvas Size", p.get("coalesce"))
@@ -278,8 +351,20 @@ class FakePhotoCraft:
             doc = self.docs[self.active]
             if not doc["undo"]:
                 return False
+            doc["redo"].append((doc["width"], doc["height"], doc["layers"], doc["selection"], doc["history"][-1]))
             doc["width"], doc["height"], doc["layers"], doc["selection"] = doc["undo"].pop()
             doc["history"].pop()
+            doc["revision"] += 1
+            doc["coalesce"] = None
+            return True
+        if command == "edit.redo":
+            doc = self.docs[self.active]
+            if not doc["redo"]:
+                raise ValueError("command `edit.redo` is not available right now: nothing to redo")
+            doc["undo"].append((doc["width"], doc["height"], copy.deepcopy(doc["layers"]), doc["selection"]))
+            *state, label = doc["redo"].pop()
+            doc["width"], doc["height"], doc["layers"], doc["selection"] = state
+            doc["history"].append(label)
             doc["revision"] += 1
             doc["coalesce"] = None
             return True

@@ -6,6 +6,7 @@ import enum
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 
 class State(enum.Enum):
@@ -66,6 +67,8 @@ class Job:
     saved_to: str | None = None  # where a result was kept when it could not be pasted
     layer: str | None = None  # the name of the layer pasted into the document
     document: str | None = None  # the name of the document made
+    variations: list[dict[str, Any]] = field(default_factory=list)  # per variation: index, layer, preview, seed
+    visible: int | None = None  # the variation that is shown, when there are variations
     timings: dict[str, float] = field(default_factory=dict)
     on_state: Callable[[State], None] | None = field(default=None, repr=False, compare=False)  # told of each new state
 

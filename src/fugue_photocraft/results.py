@@ -1,6 +1,7 @@
 """What Fugue's result becomes in PhotoCraft: one handler per kind of result, chosen by an action's `result`.
 
-- `layer`: one new masked layer where the work was (a fill, a removal, a cutout). One history step.
+- `layer`: one new masked layer where the work was (a fill, a removal, a cutout). One history step. Several variations
+  (Fugue's Count N) come as one group of masked layers, the first shown: still one `layer.copyToDocument`, one step.
 - `grow`: the document grows on one side and the new area, seam included, comes back as a layer. One history step:
   the resize and the paste share a `coalesce` key, which PhotoCraft joins into one step, so one undo restores
   the size and the layers. A result that came out as two steps is undone and refused, never shipped.
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 
 from .control import ControlError
 from .job import Refused
-from .photocraft import DocState, PhotoCraft
+from .photocraft import DocState, PhotoCraft, in_variation_order
 
 # Where the picture is held when the document grows on `side`: the other edge.
 ANCHOR = {"left": "right", "right": "left", "top": "bottom", "bottom": "top"}
@@ -32,22 +33,62 @@ class Back:
     values: Mapping[str, str]  # the action's inputs
     key: str  # a name for this job's history step
     title: str  # the name for a new document
+    variations: int = 1  # how many variations Fugue made; more than 1 lands them in a group
+    group: str = ""  # the group's name
+
+
+@dataclass(frozen=True)
+class Member:
+    """One variation, as it sits in the person's document."""
+
+    index: int  # 1 to N
+    id: int  # its layer id in the document
+    name: str
 
 
 @dataclass(frozen=True)
 class Handed:
-    layer: str | None = None  # the layer(s) pasted, top first
+    layer: str | None = None  # the layer(s) pasted, top first; for variations, the group
     document: str | None = None  # the document made
+    group: int | None = None  # the group's layer id, for variations
+    members: tuple[Member, ...] = ()  # the variations, 1 first
+    history: tuple[str, ...] = ()  # the document's history right after the paste
 
 
 def hand_back_layer(back: Back) -> Handed:
     pc = back.pc
     source = pc.open_result(back.result)
     rows = pc.result_layers(source, back.base)
+    if back.variations == 1:
+        pc.check_unmoved(back.origin)
+        pasted = pc.paste(back.origin, source, rows, back.offset)
+        pc.finish_paste(back.origin)
+        return Handed(layer=", ".join(pasted.names))
+    if len(rows) != back.variations:
+        raise ControlError(
+            f"Fugue's result has {len(rows)} new layers, not the {back.variations} variations asked for."
+        )
+    ordered = in_variation_order(rows)
+    group = pc.group_variations(source, ordered, back.group)
     pc.check_unmoved(back.origin)
-    names = pc.paste(back.origin, source, rows, back.offset)
+    # The key is the job's: a later pick joins this step instead of adding one.
+    pasted = pc.paste(back.origin, source, [group], back.offset, back.key)
     pc.finish_paste(back.origin)
-    return Handed(layer=", ".join(names))
+    try:
+        if len(pasted.ids) != 1:
+            raise ControlError("PhotoCraft did not report the copied group.")
+        inside = pc.members(back.origin.index, pasted.ids[0])
+        if len(inside) != back.variations:
+            raise ControlError("The copied group does not hold the variations.")
+        history = pc.inspect(back.origin.index).history
+    except ControlError:
+        pc.undo(1)  # the group is in but cannot be told apart: not left behind
+        raise
+    members = tuple(
+        Member(index, int(row["id"]), str(row.get("name", "")))
+        for index, row in enumerate(in_variation_order(inside), start=1)
+    )
+    return Handed(layer=back.group, group=pasted.ids[0], members=members, history=history)
 
 
 def hand_back_grow(back: Back) -> Handed:
@@ -60,7 +101,7 @@ def hand_back_grow(back: Back) -> Handed:
     pc.check_unmoved(origin)
     pc.grow(origin, size, ANCHOR[back.values["side"]], back.key)
     try:
-        names = pc.paste(origin, source, rows, (0, 0), back.key)
+        names = pc.paste(origin, source, rows, (0, 0), back.key).names
     except ControlError:
         pc.undo(1)
         raise

@@ -11,17 +11,27 @@ import secrets
 import shutil
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .actions import NONE, Action, Params
 from .control import ControlError
-from .crop import padded_box
+from .crop import Box, padded_box
 from .fugue import Cancelled, Fugue, FugueError
 from .job import Event, Job, Refused, State
 from .photocraft import DocState, DocumentMoved, PhotoCraft
 from .previews import Previews
-from .results import RESULTS, Back
+from .results import RESULTS, Back, Handed
+from .variations import Record, Store
+
+
+@dataclass(frozen=True)
+class Made:
+    """What Fugue made besides the result: for variations, each one's seed and picture."""
+
+    seeds: list[Any] = field(default_factory=list)
+    previews: list[str | None] = field(default_factory=list)
 
 
 @dataclass
@@ -34,6 +44,8 @@ class Setup:
     on_state: Callable[[State], None] | None = None  # told of each state the job enters
     previews: Previews | None = None  # turns Fugue's preview frames into files and progress, when someone reads them
     back: Path | None = None  # where Fugue's result goes and PhotoCraft opens it (its read root); default: exchange
+    store: Store | None = None  # where a job with variations is kept for `pick`, `keep` and `discard`
+    thumbnail: int = 320  # the width of the picture of each variation
 
     @property
     def result_dir(self) -> Path:
@@ -44,6 +56,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
     """Run `action` on the active document. The returned job is Done, Failed or Cancelled."""
     job = Job(id=secrets.token_hex(3), action=action.name, on_state=setup.on_state)
     kind = RESULTS[action.result]
+    count = params.count
     tag = f"{action.name}-{job.id}"
     picture, result = f"fp-{tag}-picture.png", f"fp-{tag}-result.{kind.extension}"
     mask = f"fp-{tag}-mask.png"
@@ -60,6 +73,10 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         # The selection bounds the work only for an action that takes one; for the others it is left alone.
         selection = start.selection if action.selection != NONE else None
         box = padded_box(selection, action.margin, start.width, start.height) if selection else start.size
+        if count > 1:
+            if setup.store is None:
+                raise Refused("Variations need a place to keep the job. This program did not give one.")
+            setup.store.prune()
         setup.say(f"Handing {box.width}x{box.height} px of {start.name} to Fugue")
 
         setup.fugue.raise_if_cancelled()
@@ -69,7 +86,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         job.send(Event.HANDED_OUT)
 
         began = time.monotonic()
-        _generate(action, params, setup, job, tag, picture, mask if selection else None, result)
+        made = _generate(action, params, setup, job, tag, picture, mask if selection else None, result)
         job.timed("fugue", began)
         job.send(Event.GENERATED)
 
@@ -87,10 +104,14 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
                 values=action.values(params),
                 key=f"fugue-photocraft-{tag}",
                 title=action.title(start.name, params) if action.document_name else "",
+                variations=count,
+                group=action.group,
             )
             handed = kind.hand_back(back)
             job.layer, job.document = handed.layer, handed.document
             keep_active = kind.opens_document
+            if count > 1:
+                _keep_variations(setup, job, action, start, back, handed, made, box)
         except DocumentMoved as moved:
             guard_hit = True
             kept = _keep(setup.result_dir / result, setup.results, f"{tag}.{kind.extension}")
@@ -109,17 +130,21 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             [picture, mask],
             [result, *(setup.previews.names if setup.previews else [])],
         )
+        if setup.store and count > 1 and not job.variations:  # nothing landed, or nothing could be kept
+            setup.store.drop(job.id)
     return job
 
 
 def _generate(
     action: Action, params: Params, setup: Setup, job: Job, tag: str, picture: str, mask: str | None, result: str
-) -> None:
+) -> Made:
     fugue, root, back = setup.fugue, setup.exchange, setup.result_dir
     setup.say("Fugue is working")
     imported = fugue.run(["canvas", "import", str(root / picture), "--name", f"PhotoCraft {tag}"])
     canvas = imported["canvas"]
     made: list[str] = []
+    seeds: list[Any] = []
+    pictures: list[str | None] = []
     watch = setup.previews
     try:
         # Its one layer is the picture: named, so the result can be told from it whatever Fugue does to the canvas.
@@ -132,12 +157,76 @@ def _generate(
         reply = fugue.run([*act, "--wait"], on_line=watch.on_line if watch else None)
         made = [str(each) for each in reply.get("canvases") or []]  # an action that makes a canvas of its own
         fugue.run(["canvas", "export", made[0] if made else canvas, str(back / result)])
+        if params.count > 1:
+            seeds, pictures = _variation_pictures(setup, job, canvas, reply, params.count)
     finally:
         if watch:
             watch.stop()
         # The canvases were only the way to Fugue: no job leaves one in the person's list.
         for each in [canvas, *made]:
             fugue.remove_canvas(each)
+    return Made(seeds, pictures)
+
+
+def _variation_pictures(
+    setup: Setup, job: Job, canvas: str, reply: dict[str, Any], count: int
+) -> tuple[list[Any], list[str | None]]:
+    """Each variation's seed (Fugue says) and a picture of it alone on the picture, for the person to choose by."""
+    assert setup.store is not None
+    names = [str(layer.get("name", "")) for layer in reply.get("layers") or []]
+    if len(names) != count:
+        raise FugueError(f"Fugue made {len(names)} of the {count} variations.")
+    seeds = [run.get("seed") for run in reply.get("runs") or []]
+    folder = setup.store.folder(job.id)
+    paths = [folder / f"preview-{index}.png" for index in range(1, count + 1)]
+    return seeds, setup.fugue.pictures_of(canvas, names, paths, setup.thumbnail)
+
+
+def _keep_variations(
+    setup: Setup, job: Job, action: Action, start: DocState, back: Back, handed: Handed, made: Made, box: Box
+) -> None:
+    """Keep what `pick`, `keep` and `discard` need, and put the variations in the job."""
+    assert setup.store is not None
+    kept = setup.store.folder(job.id) / "result.psd"
+    try:
+        shutil.copyfile(setup.result_dir / back.result, kept)
+    except (
+        OSError
+    ) as error:  # the variations are in the document and one undo takes them out; only the commands are lost
+        setup.say(f"The variations could not be kept for pick, keep and discard ({error.strerror or error}).")
+        return
+    layers = [
+        {
+            "index": member.index,
+            "id": member.id,
+            "name": member.name,
+            "preview": made.previews[member.index - 1] if member.index <= len(made.previews) else None,
+            "seed": made.seeds[member.index - 1] if member.index <= len(made.seeds) else None,
+        }
+        for member in handed.members
+    ]
+    setup.store.save(
+        Record(
+            job=job.id,
+            action=action.name,
+            group_name=action.group,
+            document={"index": start.index, "name": start.name, "path": start.path},
+            before=list(start.history),
+            history=list(handed.history),
+            group=handed.group or 0,
+            layers=layers,
+            visible=1,
+            key=back.key,
+            base=action.base_name,
+            offset=[box.x, box.y],
+            result=str(kept),
+        )
+    )
+    job.variations = [
+        {"index": each["index"], "layer": each["name"], "preview": each["preview"], "seed": each["seed"]}
+        for each in layers
+    ]
+    job.visible = 1
 
 
 def _check_untouched(pc: PhotoCraft, start: DocState) -> None:

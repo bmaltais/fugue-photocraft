@@ -20,6 +20,7 @@ from fugue_photocraft.control import ControlClient
 from fugue_photocraft.fugue import Fugue
 from fugue_photocraft.photocraft import PhotoCraft
 from fugue_photocraft.pipeline import Setup
+from fugue_photocraft.variations import Store, Variations
 
 
 @dataclass
@@ -30,6 +31,11 @@ class World:
     exchange: Path
     results: Path
     said: list[str]
+    store: Store
+
+    def variations(self) -> Variations:
+        """pick, keep and discard on this world's PhotoCraft, opening files from the exchange folder."""
+        return Variations(self.setup.pc, self.store, self.exchange)
 
     def fugue_calls(self) -> list[list[str]]:
         return fake_fugue.calls(self.fugue_home)
@@ -50,9 +56,11 @@ def world(tmp_path: Path) -> Iterator[World]:
         exchange=exchange,
         results=tmp_path / "results",
         say=said.append,
+        store=Store(tmp_path / "jobs", tmp_path / "kept"),
     )
     setup.results.mkdir()
-    yield World(server, fugue_home, setup, exchange, setup.results, said)
+    assert setup.store is not None
+    yield World(server, fugue_home, setup, exchange, setup.results, said, setup.store)
     client.close()
     server.close()
 

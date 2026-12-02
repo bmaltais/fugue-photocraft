@@ -21,7 +21,7 @@ def row(**kwargs):
 
 
 CONTRACT = [
-    row(name="fill", fugue_action="generative-fill", selection="required", prompt="required"),
+    row(name="fill", fugue_action="generative-fill", selection="required", prompt="required", count={"max": 4}),
     row(name="remove", fugue_action="remove", selection="required", prompt="none"),
     row(
         name="expand",

@@ -120,8 +120,8 @@ class SwitchingFugue(Fugue):
         super().__init__(inner.binary, echo=lambda line: None)
         self.during = during
 
-    def run(self, args):
-        data = super().run(args)
+    def run(self, args, **kwargs):
+        data = super().run(args, **kwargs)
         if args[1] == "export":
             self.during()
         return data

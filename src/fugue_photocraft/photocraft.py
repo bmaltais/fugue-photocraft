@@ -106,11 +106,11 @@ class PhotoCraft:
 
     # --- the hand-over back
 
-    def hand_back(self, result: str, origin: DocState, offset: tuple[int, int]) -> int:
+    def hand_back(self, result: str, origin: DocState, offset: tuple[int, int]) -> list[str]:
         """Copy the layers Fugue made (all but the picture's own base layer) into the person's document.
 
         One `layer.copyToDocument` is one history step, mask included, so one undo takes it back.
-        Returns the number of layers pasted.
+        Returns the names of the layers pasted, top first.
         """
         opened = self.client.call("app.open", {"path": result})
         name = str(opened["name"])
@@ -119,7 +119,8 @@ class PhotoCraft:
         if source is None:
             raise ControlError(f"PhotoCraft did not keep {name} open.")
         rows = self.client.execute("layer.list", {"document": source, "flat": True})["layers"]
-        new = [row["id"] for row in rows[:-1] if not row.get("depth")]  # top first; the last row is the base
+        pasted = [row for row in rows[:-1] if not row.get("depth")]  # top first; the last row is the base
+        new = [row["id"] for row in pasted]
         if not new:
             raise ControlError("Fugue's result has no new layer.")
         moved = self.inspect(origin.index).moved_from(origin)
@@ -131,7 +132,7 @@ class PhotoCraft:
         )
         self.close_scratch()
         self._activate(origin.index)
-        return len(new)
+        return [str(row.get("name", "")) for row in pasted]
 
     # --- tidying
 

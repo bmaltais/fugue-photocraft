@@ -74,8 +74,11 @@ class Fugue:
     def cancelled(self) -> bool:
         return self._cancelled.is_set()
 
-    def run(self, args: list[str]) -> dict[str, Any]:
-        """Run `fugue <args> --json` and return its `data`. Raise Cancelled or FugueError."""
+    def run(self, args: list[str], on_line: Callable[[str], None] | None = None) -> dict[str, Any]:
+        """Run `fugue <args> --json` and return its `data`. Raise Cancelled or FugueError.
+
+        `on_line` sees each line Fugue writes to stderr, from the thread that reads it.
+        """
         if self.cancelled:
             raise Cancelled
         command = [self.binary, *args, "--json"]
@@ -94,7 +97,7 @@ class Fugue:
         tail: list[str] = []
         out: list[str] = []
         readers = [
-            threading.Thread(target=self._read_progress, args=(process, tail), daemon=True),
+            threading.Thread(target=self._read_progress, args=(process, tail, on_line), daemon=True),
             threading.Thread(target=lambda: out.append(process.stdout.read()), daemon=True),  # type: ignore[union-attr]
         ]
         for reader in readers:
@@ -120,6 +123,20 @@ class Fugue:
         if self.cancelled:
             raise Cancelled
         return self._data("".join(out), process.returncode, tail)
+
+    def query(self, args: list[str], timeout: float = 10.0) -> dict[str, Any]:
+        """A short read-only call (`runs list`): `fugue <args> --json`, its `data`, no cancel. Raise FugueError."""
+        try:
+            done = subprocess.run(
+                [self.binary, *args, "--json"],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                start_new_session=True,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise FugueError(f"Fugue could not be asked ({error}).") from error
+        return self._data(done.stdout, done.returncode, done.stderr.splitlines()[-1:])
 
     def remove_canvas(self, canvas: str) -> None:
         """Delete the canvas a job made, so fills do not pile up in the person's canvas list.
@@ -155,7 +172,9 @@ class Fugue:
             self._told.add(text)
             self._echo(text)
 
-    def _read_progress(self, process: subprocess.Popen[str], tail: list[str]) -> None:
+    def _read_progress(
+        self, process: subprocess.Popen[str], tail: list[str], on_line: Callable[[str], None] | None
+    ) -> None:
         assert process.stderr is not None
         for line in process.stderr:
             line = line.rstrip()
@@ -163,6 +182,8 @@ class Fugue:
                 tail.append(line)
                 del tail[:-5]
                 self._echo(line)
+                if on_line:
+                    on_line(line)
 
     @staticmethod
     def _data(out: str, code: int, tail: list[str]) -> dict[str, Any]:

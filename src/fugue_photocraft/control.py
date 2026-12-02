@@ -22,7 +22,13 @@ class ControlError(Exception):
 
 
 class UnsupportedVersion(ControlError):
-    pass
+    def __init__(self, message: str, version: str = "") -> None:
+        super().__init__(message)
+        self.version = version
+
+
+class CallRefused(ControlError):
+    """PhotoCraft answered a call with a refusal (no document open, a missing argument)."""
 
 
 def series(version: str) -> str:
@@ -34,7 +40,7 @@ def check_version(version: str) -> None:
     if series(version) not in SUPPORTED_VERSIONS:
         known = ", ".join(f"{s}.x" for s in SUPPORTED_VERSIONS)
         raise UnsupportedVersion(
-            f"PhotoCraft {version} is not supported by this companion. It supports PhotoCraft {known}."
+            f"PhotoCraft {version} is not supported by this companion. It supports PhotoCraft {known}.", version
         )
 
 
@@ -91,7 +97,7 @@ class ControlClient:
         self._next_id += 1
         reply = self._exchange({"id": self._next_id, "method": method, "params": params or {}})
         if not reply.get("ok"):
-            raise ControlError(f"PhotoCraft refused {method}: {reply.get('error', 'no reason given')}")
+            raise CallRefused(f"PhotoCraft refused {method}: {reply.get('error', 'no reason given')}")
         return reply.get("result")
 
     def execute(self, command: str, params: dict[str, Any] | None = None) -> Any:

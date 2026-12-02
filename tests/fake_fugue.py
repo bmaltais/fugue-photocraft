@@ -1,4 +1,9 @@
-"""A fake `fugue` command for the tests: records its arguments and answers --json as the real one does."""
+"""A fake `fugue` command for the tests: records its arguments and answers --json as the real one does.
+
+`home/mode` picks what `canvas act` does: ok, model_missing, slow, or previews (it writes `home/frames` preview frames
+over one file, each with the events and stderr line the real one gives, and `runs list` and `runs events` show them;
+`home/quiet` leaves the events out).
+"""
 
 from __future__ import annotations
 
@@ -31,7 +36,30 @@ def fail(code, message, hint=None):
 
 if sub == "import":
     reply({{"canvas": "canvas-1", "width": 1, "height": 1}})
+elif sub == "runs":
+    events = home / "events.jsonl"
+    lines = [json.loads(line) for line in events.read_text().splitlines()] if events.exists() else []
+    if args[1] == "list":
+        reply({{"runs": [{{"id": "run-1", "status": "running"}}] if lines else []}})
+    if args[1] == "events" and args[2] == "run-1" and lines:
+        reply({{"events": lines}})
+    fail("not_found", "no such run")
 elif sub == "act":
+    if mode == "previews":
+        frames = int((home / "frames").read_text()) if (home / "frames").exists() else 4
+        path = home / "run-1-preview.png"
+        for k in range(1, frames + 1):
+            path.write_bytes(("frame %d" % k).encode())
+            with (home / "events.jsonl").open("a") as log:  # no `home/quiet`: Fugue wrote its events
+                image = {{"format": "png", "path": str(path)}}
+                for event in () if (home / "quiet").exists() else (
+                    {{"event": "node.preview", "node": "sample", "run": "run-1", "image": image}},
+                    {{"event": "node.progress", "node": "sample", "run": "run-1", "value": k / frames}},
+                ):
+                    log.write(json.dumps(event) + "\\n")
+            print("sample preview frame", file=sys.stderr, flush=True)
+            time.sleep(0.3)  # long enough for a reader to take its copy before the next frame replaces the file
+        (home / "events.jsonl").unlink(missing_ok=True)
     if mode == "model_missing":
         fail("model_missing", "The model flux-2-klein is not on this machine.", "Run fugue model get generative-fill")
     if mode == "slow":

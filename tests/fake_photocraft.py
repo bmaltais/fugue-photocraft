@@ -144,6 +144,8 @@ class FakePhotoCraft:
 
     def _command(self, command: str, p: dict[str, Any]) -> Any:
         if command == "document.inspect":
+            if not self.docs:
+                raise ValueError("no document is open")
             doc = self.docs[p.get("document", self.active)]
             selection = doc["selection"]
             return {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import enum
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -63,12 +64,16 @@ class Job:
     state: State = State.IDLE
     reason: str | None = None  # why it failed, or was cancelled
     saved_to: str | None = None  # where a result was kept when it could not be pasted
+    layer: str | None = None  # the name of the layer pasted into the document
     timings: dict[str, float] = field(default_factory=dict)
+    on_state: Callable[[State], None] | None = field(default=None, repr=False, compare=False)  # told of each new state
 
     def send(self, event: Event, reason: str | None = None) -> State:
         self.state = transition(self.state, event)
         if self.state in (State.FAILED, State.CANCELLED):
             self.reason = reason
+        if self.on_state:
+            self.on_state(self.state)
         return self.state
 
     def timed(self, stage: str, started: float) -> None:

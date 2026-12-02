@@ -17,8 +17,9 @@ from .actions import Action, Params
 from .control import ControlError
 from .crop import padded_box
 from .fugue import Cancelled, Fugue, FugueError
-from .job import Event, Job, Refused
+from .job import Event, Job, Refused, State
 from .photocraft import DocState, DocumentMoved, PhotoCraft
+from .previews import Previews
 
 
 @dataclass
@@ -28,11 +29,13 @@ class Setup:
     exchange: Path  # PhotoCraft's automation root; Fugue is given absolute paths into it
     results: Path  # where a result is kept when it cannot be pasted
     say: Callable[[str], None] = lambda text: None
+    on_state: Callable[[State], None] | None = None  # told of each state the job enters
+    previews: Previews | None = None  # turns Fugue's preview frames into files and progress, when someone reads them
 
 
 def run_job(action: Action, params: Params, setup: Setup) -> Job:
     """Run `action` on the active document's selection. The returned job is Done, Failed or Cancelled."""
-    job = Job(id=secrets.token_hex(3), action=action.name)
+    job = Job(id=secrets.token_hex(3), action=action.name, on_state=setup.on_state)
     tag = f"{action.name}-{job.id}"
     picture, mask, result = f"fp-{tag}-picture.png", f"fp-{tag}-mask.png", f"fp-{tag}-result.psd"
     start: DocState | None = None
@@ -63,7 +66,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         began = time.monotonic()
         try:
             _check_untouched(setup.pc, start)
-            setup.pc.hand_back(result, start, (box.x, box.y))
+            job.layer = ", ".join(setup.pc.hand_back(result, start, (box.x, box.y)))
         except DocumentMoved as moved:
             guard_hit = True
             kept = _keep(setup.exchange / result, setup.results, f"{tag}.psd")
@@ -76,7 +79,11 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
     except (Refused, ControlError, FugueError) as error:
         job.send(Event.FAIL, str(error))
     finally:
-        _tidy(setup, start if not guard_hit else None, [picture, mask, result])
+        _tidy(
+            setup,
+            start if not guard_hit else None,
+            [picture, mask, result, *(setup.previews.names if setup.previews else [])],
+        )
     return job
 
 
@@ -87,13 +94,18 @@ def _generate(
     setup.say("Fugue is working")
     imported = fugue.run(["canvas", "import", str(root / picture), "--name", f"PhotoCraft {tag}"])
     canvas = imported["canvas"]
+    watch = setup.previews
+    if watch:
+        watch.start(tag)
     try:
         act = ["canvas", "act", canvas, action.fugue_action, *action.fugue_args(params)]
         if action.needs_selection:
             act += ["--selection", str(root / mask)]
-        fugue.run([*act, "--wait"])
+        fugue.run([*act, "--wait"], on_line=watch.on_line if watch else None)
         fugue.run(["canvas", "export", canvas, str(root / result)])
     finally:
+        if watch:
+            watch.stop()
         # The canvas was only the way to Fugue: no fill leaves one in the person's list.
         fugue.remove_canvas(canvas)
 

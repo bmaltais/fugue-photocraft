@@ -6,34 +6,12 @@ import threading
 import time
 from pathlib import Path
 
-import fake_fugue
-import fake_photocraft_bin
 import pytest
-from fake_photocraft import TOKEN
+from conftest import attach
 
 from fugue_photocraft import session
 from fugue_photocraft.cli import main, split_passthrough
 from fugue_photocraft.control import UnsupportedVersion
-
-
-@pytest.fixture
-def env(tmp_path, monkeypatch):
-    """A person's environment with private runtime and cache folders, and fake photocraft and fugue."""
-    runtime, cache = tmp_path / "run", tmp_path / "cache"
-    runtime.mkdir(mode=0o700)
-    fake_pc = fake_photocraft_bin.make(tmp_path / "pc-home")
-    fake_fg = fake_fugue.make(tmp_path / "fg-home")
-    values = {
-        "XDG_RUNTIME_DIR": str(runtime),
-        "XDG_CACHE_HOME": str(cache),
-        "PHOTOCRAFT_BIN": str(fake_pc),
-        "FUGUE_BIN": str(fake_fg),
-        "PATH": os.environ["PATH"],
-        "HOME": str(tmp_path),
-    }
-    for key, value in values.items():
-        monkeypatch.setenv(key, value)
-    return {**values, "pc_home": tmp_path / "pc-home", "fg_home": tmp_path / "fg-home"}
 
 
 def stop_fake_photocraft(home):
@@ -112,22 +90,6 @@ def test_fill_when_photocraft_has_gone_says_how_to_start_it(env, capsys):
     )
     assert main(["fill", "--prompt", "x"]) == 1
     assert "launch" in capsys.readouterr().err
-
-
-def attach(env, world_server):
-    exchange = session.exchange_dir(env)
-    (session.runtime_dir(env) / "token").write_text(TOKEN)
-    (session.runtime_dir(env) / "token").chmod(0o600)
-    world_server.root = exchange
-    session.session_file(env).write_text(
-        json.dumps(
-            {
-                "port": world_server.port,
-                "token_file": str(session.runtime_dir(env) / "token"),
-                "exchange": str(exchange),
-            }
-        )
-    )
 
 
 def test_fill_end_to_end_through_the_command_line(env, world, capsys):

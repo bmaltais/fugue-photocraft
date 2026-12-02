@@ -645,6 +645,8 @@ def test_select_by_words_makes_the_picture_the_area_and_the_result_the_selection
     assert world.server.names() == ["nook.jpg"] and world.server.active == 0  # no scratch document is left
     assert list(world.exchange.iterdir()) == []
     assert not [c for c in calls_of(env) if c[1] == "export"]  # the selection is not a picture exported from the canvas
+    canvas_calls = [c[1] for c in calls_of(env) if c[0] == "canvas"]
+    assert canvas_calls == ["import", "act", "rm"]  # no layer name: nothing is read from the canvas
 
 
 def test_a_selection_is_the_area_to_look_in_and_the_whole_picture_still_goes_over(env, world, capsys):
@@ -710,8 +712,22 @@ def test_a_fugue_that_wrote_no_selection_file_is_said_so(env, world, capsys, mon
     open_nook(world)
     monkeypatch.setattr(fake_fugue, "_act", lambda *a, **k: fake_fugue._reply({"canvas": "canvas-1", "status": "ok"}))
     code, events = run(capsys, "select", "--prompt", "the pot")
-    assert code == 1 and "did not write the selection" in events[-1]["reason"]
+    assert code == 1 and "cannot hand a selection back" in events[-1]["reason"]
     assert world.server.docs[0]["history"] == ["Open"]
+
+
+def test_a_fugue_from_before_selection_out_is_said_so(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    (env["fg_home"] / "act_error").write_text(
+        json.dumps(["usage", "Unknown option “--selection-out” for `fugue canvas act`.", ""])
+    )
+    code, events = run(capsys, "select", "--prompt", "the pot")
+    assert code == 1
+    assert events[-1]["reason"] == (
+        "This Fugue cannot hand a selection back (`canvas act --selection-out` needs a newer one)."
+        " Your selection is as it was."
+    )
 
 
 def test_select_in_words_for_a_person(env, world, capsys):

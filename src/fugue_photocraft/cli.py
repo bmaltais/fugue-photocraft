@@ -10,10 +10,10 @@ from collections.abc import Mapping, Sequence
 
 from . import fugue as fugue_module
 from . import session as session_module
-from .actions import ACTIONS, Params
+from .actions import ACTIONS, Action, Params
 from .control import ControlClient, ControlError
 from .fugue import Fugue, FugueError
-from .job import State
+from .job import Job, State
 from .photocraft import PhotoCraft
 from .pipeline import Setup, run_job
 
@@ -64,8 +64,18 @@ def cmd_fill(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     started = session_module.load(environ)
     binary = fugue_module.locate(environ)
     fugue = Fugue(binary)
-    signal.signal(signal.SIGINT, lambda *_: fugue.cancel())
-    signal.signal(signal.SIGTERM, lambda *_: fugue.cancel())
+    previous = {sig: signal.signal(sig, lambda *_: fugue.cancel()) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        job = _fill(started, action, args, fugue, environ)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return report(job)
+
+
+def _fill(
+    started: session_module.Session, action: Action, args: argparse.Namespace, fugue: Fugue, environ: Mapping[str, str]
+) -> Job:
     with ControlClient.connect_with_token_file(started.port, started.token_path) as client:
         setup = Setup(
             pc=PhotoCraft(client),
@@ -74,7 +84,10 @@ def cmd_fill(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             results=session_module.results_dir(environ),
             say=say,
         )
-        job = run_job(action, Params(prompt=args.prompt, seed=args.seed), setup)
+        return run_job(action, Params(prompt=args.prompt, seed=args.seed), setup)
+
+
+def report(job: Job) -> int:
     t = job.timings
     if job.state is State.DONE:
         steps = ", ".join(f"{name} {seconds:.1f} s" for name, seconds in t.items())

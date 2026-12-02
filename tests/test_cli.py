@@ -2,6 +2,8 @@ import json
 import os
 import signal
 import stat
+import threading
+import time
 from pathlib import Path
 
 import fake_fugue
@@ -158,3 +160,24 @@ def test_fill_without_fugue_says_so(env, world, monkeypatch, capsys):
     world.server.add_document("nook.jpg", 1024, 1024, [1, 1, 5, 5])
     assert main(["fill", "--prompt", "x"]) == 1
     assert "no `fugue` on PATH" in capsys.readouterr().err
+
+
+def test_ctrl_c_exits_130_and_leaves_the_document_as_it_was(env, world, capsys):
+    attach(env, world.server)
+    world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])
+    (env["fg_home"] / "mode").write_text("slow")
+
+    def interrupt():
+        for _ in range(200):
+            if (env["fg_home"] / "started").exists():
+                break
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    before = signal.getsignal(signal.SIGINT)
+    threading.Thread(target=interrupt).start()
+    assert main(["fill", "--prompt", "a fern"]) == 130
+    assert signal.getsignal(signal.SIGINT) is before  # the handler is put back
+    assert "Cancelled" in capsys.readouterr().err
+    assert (env["fg_home"] / "interrupted").exists()
+    assert world.server.names() == ["nook.jpg"] and world.server.docs[0]["history"] == ["Open"]

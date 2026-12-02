@@ -61,7 +61,8 @@ def test_an_older_fugue_without_canvas_rm_does_not_fail_the_fill_and_is_told_onc
 def test_fugue_gets_the_picture_the_mask_the_prompt_and_the_seed(world):
     open_nook(world)
     run_job(FILL, PROMPT, world.setup)
-    imported, acted, exported, removed = world.fugue_calls()
+    imported, renamed, acted, exported, removed = world.fugue_calls()
+    assert renamed[:5] == ["canvas", "layer", "rename", "canvas-1", "0"]
     assert imported[:3] == ["canvas", "import", str(world.exchange / imported[2].rsplit("/", 1)[1])]
     assert imported[2].endswith("-picture.png")
     assert acted[:4] == ["canvas", "act", "canvas-1", "generative-fill"]

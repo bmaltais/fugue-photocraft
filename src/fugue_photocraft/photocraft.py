@@ -38,6 +38,10 @@ class DocState:
             return f"{start.name} was edited while Fugue worked."
         return None
 
+    def one_step_after(self, start: DocState) -> bool:
+        """Whether this is `start` plus exactly one new history step. A full history drops its oldest as it grows."""
+        return bool(self.history) and self.history == (start.history + self.history[-1:])[-len(self.history) :]
+
 
 class PhotoCraft:
     def __init__(self, client: ControlClient) -> None:
@@ -82,8 +86,8 @@ class PhotoCraft:
 
     # --- the hand-over out
 
-    def hand_out(self, box: Box, whole: Box, picture: str, mask: str, tag: str) -> None:
-        """Save the picture and the selection's mask, both cut to `box`, under the automation write root.
+    def hand_out(self, box: Box, whole: Box, picture: str, mask: str | None, tag: str) -> None:
+        """Save the picture and, when the selection bounds the work, its mask, both cut to `box`, under the write root.
 
         The picture is a merged copy, so the person's layers are never touched. The copy carries the
         selection; it is saved as a channel, the copy is cropped (a crop drops a plain selection but keeps
@@ -95,44 +99,98 @@ class PhotoCraft:
         mask_doc = f"fugue-photocraft {tag} mask"
         self._scratch += [copy, mask_doc]
         self.client.execute("image.duplicate", {"name": copy, "mergedOnly": True})  # the copy is now active
-        self.client.execute("select.saveSelection", {"name": SELECTION_CHANNEL})
+        if mask:
+            self.client.execute("select.saveSelection", {"name": SELECTION_CHANNEL})
         if box != whole:
             self.client.execute("image.crop", {"x": box.x, "y": box.y, "width": box.width, "height": box.height})
         self.client.call("app.save", {"path": picture})
-        self.client.execute("channel.duplicate", {"channel": SELECTION_CHANNEL, "document": "new", "name": mask_doc})
-        self.client.call("app.save", {"path": mask})
+        if mask:
+            self.client.execute(
+                "channel.duplicate", {"channel": SELECTION_CHANNEL, "document": "new", "name": mask_doc}
+            )
+            self.client.call("app.save", {"path": mask})
         self.close_scratch()
         self._activate(origin.index)
 
     # --- the hand-over back
 
-    def hand_back(self, result: str, origin: DocState, offset: tuple[int, int]) -> list[str]:
-        """Copy the layers Fugue made (all but the picture's own base layer) into the person's document.
-
-        One `layer.copyToDocument` is one history step, mask included, so one undo takes it back.
-        Returns the names of the layers pasted, top first.
-        """
+    def open_result(self, result: str) -> int:
+        """Open Fugue's result as a document of its own (closed again by `close_scratch`) and return its index."""
         opened = self.client.call("app.open", {"path": result})
         name = str(opened["name"])
         self._scratch.append(name)
-        source = self._index_of(name)
-        if source is None:
+        index = self._index_of(name)
+        if index is None:
             raise ControlError(f"PhotoCraft did not keep {name} open.")
+        return index
+
+    def size_of(self, index: int) -> tuple[int, int]:
+        info = self.client.execute("document.inspect", {"document": index})
+        return int(info["width"]), int(info["height"])
+
+    def result_layers(self, source: int, base: str) -> list[dict[str, Any]]:
+        """The layers Fugue's action made, top first: those above the layer that was the handed-over picture.
+
+        An action that changes the picture's own layer (a cutout puts a mask on it) made none above it: then that
+        layer is the result.
+        """
         rows = self.client.execute("layer.list", {"document": source, "flat": True})["layers"]
-        pasted = [row for row in rows[:-1] if not row.get("depth")]  # top first; the last row is the base
-        new = [row["id"] for row in pasted]
-        if not new:
-            raise ControlError("Fugue's result has no new layer.")
+        top = [row for row in rows if not row.get("depth")]
+        named = [at for at, row in enumerate(top) if row.get("name") == base]
+        if not named:
+            raise ControlError(f"Fugue's result has no layer named {base}.")
+        at = named[-1]
+        return top[:at] or [top[at]]
+
+    def check_unmoved(self, origin: DocState) -> None:
         moved = self.inspect(origin.index).moved_from(origin)
         if moved:
             raise DocumentMoved(moved)
-        self.client.execute(
-            "layer.copyToDocument",
-            {"document": origin.index, "source": source, "layers": new, "offset": list(offset)},
-        )
+
+    def paste(
+        self, origin: DocState, source: int, rows: list[dict[str, Any]], offset: tuple[int, int], key: str | None = None
+    ) -> list[str]:
+        """Copy `rows` of the open result into the person's document. One `layer.copyToDocument` is one history step,
+        mask included, so one undo takes it back; a `key` joins it to the step before that has the same key."""
+        params: dict[str, Any] = {
+            "document": origin.index,
+            "source": source,
+            "layers": [row["id"] for row in rows],
+            "offset": list(offset),
+        }
+        if key:
+            params["coalesce"] = key
+        self.client.execute("layer.copyToDocument", params)
+        return [str(row.get("name", "")) for row in rows]
+
+    def grow(self, origin: DocState, size: tuple[int, int], anchor: str, key: str) -> None:
+        """Make the person's document `size` big, its picture held at `anchor`; the new area is transparent."""
+        self._activate(origin.index)
+        params = {
+            "width": size[0],
+            "height": size[1],
+            "anchor": anchor,
+            "extensionColor": "transparent",
+            "coalesce": key,
+        }
+        self.client.execute("image.canvasSize", params)
+
+    def undo(self, steps: int = 1) -> None:
+        for _ in range(steps):
+            self.client.execute("edit.undo", {})
+
+    def open_as_new_document(self, source: int, name: str) -> None:
+        """Make an unsaved document `name` of the open result, leave it active and close the result."""
+        self._activate(source)
+        self.client.execute("image.duplicate", {"name": name, "mergedOnly": True})
+        self.close_scratch()
+        index = self._index_of(name)
+        if index is not None:
+            self._activate(index)
+
+    def finish_paste(self, origin: DocState) -> None:
         self.close_scratch()
         self._activate(origin.index)
-        return [str(row.get("name", "")) for row in pasted]
 
     # --- tidying
 

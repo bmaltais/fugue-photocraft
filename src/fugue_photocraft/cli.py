@@ -1,7 +1,8 @@
-"""The command line: `launch`, `status` and `fill --prompt TEXT`, each with `--json` for a program that reads them.
+"""The command line: `launch`, `status`, `actions`, `run ACTION` and `fill --prompt TEXT` (a name for `run fill`),
+each with `--json` for a program that reads them.
 
-With `--json` the one thing on stdout is JSON: an object for `status` and `launch`, one object per line for `fill`.
-What a person would read goes to stderr as before.
+With `--json` the one thing on stdout is JSON: an object for `status` and `launch`, a list for `actions`, one object
+per line for `run` and `fill`. What a person would read goes to stderr as before.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from .job import Job, State
 from .photocraft import PhotoCraft
 from .pipeline import Setup, run_job
 from .previews import Previews
+from .results import RESULTS, Handed
 
 EXIT_FAILED = 1
 EXIT_CANCELLED = 130
@@ -46,6 +48,13 @@ class JsonLines:
             print(json.dumps(event), flush=True)
 
 
+def name_value(text: str) -> tuple[str, str]:
+    name, equals, value = text.partition("=")
+    if not equals or not name:
+        raise argparse.ArgumentTypeError(f"{text!r} is not NAME=VALUE")
+    return name, value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fugue-photocraft",
@@ -59,10 +68,23 @@ def build_parser() -> argparse.ArgumentParser:
         "exchange folder, and record where `fill` finds them. Anything after -- is passed to PhotoCraft.",
     )
     status = commands.add_parser("status", help="say whether PhotoCraft is there, and what it has open and selected")
-    fill = commands.add_parser("fill", help="fill the active document's selection from a prompt")
+    actions = commands.add_parser("actions", help="list the actions: what each needs and what it makes")
+    run = commands.add_parser(
+        "run",
+        help="run an action on the active document",
+        description="Run an action on the active document, with the selection where the action takes one. "
+        "`fugue-photocraft actions` lists the actions and their inputs.",
+    )
+    run.add_argument("action", choices=list(ACTIONS), help="what to run")
+    run.add_argument("--prompt", help="what to draw (for an action that takes a prompt)")
+    run.add_argument("--seed", type=int, help="the random seed (default: Fugue picks one)")
+    run.add_argument(
+        "--input", action="append", default=[], type=name_value, metavar="NAME=VALUE", help="an input of the action"
+    )
+    fill = commands.add_parser("fill", help="fill the active document's selection from a prompt (`run fill`)")
     fill.add_argument("--prompt", required=True, help="what to draw in the selection")
     fill.add_argument("--seed", type=int, help="the random seed (default: Fugue picks one)")
-    for command in (launch, status, fill):
+    for command in (launch, status, actions, run, fill):
         command.add_argument("--json", action="store_true", help="print JSON for a program to read, not text")
     return parser
 
@@ -98,7 +120,20 @@ def cmd_status(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     return 0
 
 
-def cmd_fill(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+def cmd_actions(args: argparse.Namespace) -> int:
+    if args.json:
+        print(json.dumps([action.as_json() for action in ACTIONS.values()]), flush=True)
+        return 0
+    for action in ACTIONS.values():
+        needs = [f"selection {action.selection}", f"prompt {action.prompt}"]
+        needs += [f"{item.name} ({'/'.join(item.choices)}, default {item.default})" for item in action.inputs]
+        print(f"{action.name}: {action.result}; " + ", ".join(needs))
+    return 0
+
+
+def cmd_run(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    action = ACTIONS[getattr(args, "action", "fill")]
+    params = Params(prompt=args.prompt, seed=args.seed, inputs=dict(getattr(args, "input", [])))
     events = JsonLines() if args.json else None
     try:
         started = session_module.load(environ)
@@ -107,13 +142,13 @@ def cmd_fill(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         return _failed_before_the_job(error, events)
     previous = {sig: signal.signal(sig, lambda *_: fugue.cancel()) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        job = _fill(started, ACTIONS["fill"], args, fugue, environ, events)
+        job = _run(started, action, params, fugue, environ, events)
     except ControlError as error:
         return _failed_before_the_job(error, events)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    return report_json(job, events) if events else report(job)
+    return report_json(job, events) if events else report(job, action)
 
 
 def _failed_before_the_job(error: Exception, events: Callable[[Mapping[str, Any]], None] | None) -> int:
@@ -125,10 +160,10 @@ def _failed_before_the_job(error: Exception, events: Callable[[Mapping[str, Any]
     return EXIT_FAILED
 
 
-def _fill(
+def _run(
     started: session_module.Session,
     action: Action,
-    args: argparse.Namespace,
+    params: Params,
     fugue: Fugue,
     environ: Mapping[str, str],
     events: Callable[[Mapping[str, Any]], None] | None,
@@ -144,7 +179,7 @@ def _fill(
         if events:
             setup.on_state = lambda state: _state_event(state, events)
             setup.previews = Previews(fugue, started.exchange_path, events)
-        return run_job(action, Params(prompt=args.prompt, seed=args.seed), setup)
+        return run_job(action, params, setup)
 
 
 def _state_event(state: State, events: Callable[[Mapping[str, Any]], None]) -> None:
@@ -152,22 +187,20 @@ def _state_event(state: State, events: Callable[[Mapping[str, Any]], None]) -> N
         events({"event": "state", "state": state.name.lower()})
 
 
-def report(job: Job) -> int:
-    t = job.timings
+def report(job: Job, action: Action) -> int:
     if job.state is State.DONE:
-        steps = ", ".join(f"{name} {seconds:.1f} s" for name, seconds in t.items())
-        print(f"Done: one new layer with a mask. Undo once to remove it. ({steps})")
+        steps = ", ".join(f"{name} {seconds:.1f} s" for name, seconds in job.timings.items())
+        print(f"{RESULTS[action.result].done(Handed(job.layer, job.document))} ({steps})")
         return 0
     say(f"{job.state.value.capitalize()}: {job.reason}")
     return EXIT_CANCELLED if job.state is State.CANCELLED else EXIT_FAILED
 
 
 def report_json(job: Job, events: Callable[[Mapping[str, Any]], None]) -> int:
-    """The one ending line of a `fill --json`, and the exit code."""
+    """The one ending line of a `run --json`, and the exit code."""
     if job.state is State.DONE:
-        events(
-            {"event": "done", "layer": job.layer, "seconds": {k: job.timings.get(k) for k in ("out", "fugue", "back")}}
-        )
+        seconds = {k: job.timings.get(k) for k in ("out", "fugue", "back")}
+        events({"event": "done", "layer": job.layer, "document": job.document, "seconds": seconds})
         return 0
     if job.state is State.CANCELLED:
         events({"event": "cancelled"})
@@ -188,7 +221,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         if args.command == "status":
             return cmd_status(args, environ)
-        return cmd_fill(args, environ)
+        if args.command == "actions":
+            return cmd_actions(args)
+        return cmd_run(args, environ)
     except (session_module.NotLaunched, ControlError, FugueError) as error:
         say(str(error))
         return EXIT_FAILED

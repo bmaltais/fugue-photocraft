@@ -22,6 +22,8 @@ with (home / "calls.jsonl").open("a") as log:
     log.write(json.dumps(args) + "\\n")
 mode = (home / "mode").read_text().strip() if (home / "mode").exists() else "ok"
 sub = args[1] if args[0] == "canvas" else args[0]
+if sub == "layer":
+    sub = "layer " + args[2]
 
 def reply(data):
     print(json.dumps({{"ok": True, "data": data}}))
@@ -69,7 +71,14 @@ elif sub == "act":
         signal.signal(signal.SIGINT, stop)
         (home / "started").write_text("yes")
         time.sleep(30)
-    reply({{"canvas": "canvas-1", "status": "ok", "layers": [{{"name": "Fill 1", "visible": True}}]}})
+    if (home / "act_error").exists():
+        fail(*json.loads((home / "act_error").read_text()))
+    made = {{"canvas": args[2], "status": "ok", "layers": [{{"name": "Fill 1", "visible": True}}]}}
+    if args[3] == "upscale":
+        made["canvases"] = ["canvas-2"]
+    reply(made)
+elif sub == "layer rename":
+    reply({{"canvas": args[3]}})
 elif sub == "rm":
     if (home / "rm_mode").exists() and (home / "rm_mode").read_text().strip() == "old":
         fail("usage", "Unknown command: canvas rm")

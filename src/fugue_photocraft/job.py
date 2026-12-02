@@ -67,6 +67,7 @@ class Job:
     saved_to: str | None = None  # where a result was kept when it could not be pasted
     layer: str | None = None  # the name of the layer pasted into the document
     document: str | None = None  # the name of the document made
+    documents: list[str] = field(default_factory=list)  # the names of all of them, when variations made one each
     variations: list[dict[str, Any]] = field(default_factory=list)  # per variation: index, layer, preview, seed
     visible: int | None = None  # the variation that is shown, when there are variations
     timings: dict[str, float] = field(default_factory=dict)

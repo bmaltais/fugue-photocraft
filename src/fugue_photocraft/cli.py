@@ -183,7 +183,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    return report_json(job, events) if events else report(job, action)
+    return report_json(job, events) if events else report(job, action, params)
 
 
 def _failed_before_the_job(error: Exception, events: Callable[[Mapping[str, Any]], None] | None) -> int:
@@ -232,13 +232,14 @@ def _state_event(state: State, events: Callable[[Mapping[str, Any]], None]) -> N
         events({"event": "state", "state": state.name.lower()})
 
 
-def report(job: Job, action: Action) -> int:
+def report(job: Job, action: Action, params: Params) -> int:
     if job.state is State.DONE:
         steps = ", ".join(f"{name} {seconds:.1f} s" for name, seconds in job.timings.items())
         if job.variations:
             print(variations_sentence(job) + f" ({steps})")
         else:
-            print(f"{RESULTS[action.result].done(Handed(job.layer, job.document))} ({steps})")
+            result = RESULTS[action.result_for(params)]
+            print(f"{result.done(Handed(job.layer, job.document, tuple(job.documents)))} ({steps})")
         return 0
     say(f"{job.state.value.capitalize()}: {job.reason}")
     return EXIT_CANCELLED if job.state is State.CANCELLED else EXIT_FAILED
@@ -261,6 +262,8 @@ def report_json(job: Job, events: Callable[[Mapping[str, Any]], None]) -> int:
         done: dict[str, Any] = {"event": "done", "layer": job.layer, "document": job.document, "seconds": seconds}
         if job.variations:
             done.update(job=job.id, visible=job.visible, variations=job.variations)
+        if job.documents:  # variations that are a document each
+            done["documents"] = job.documents
         events(done)
         return 0
     if job.state is State.CANCELLED:

@@ -72,6 +72,24 @@ CONTRACT = [
         prompt="none",
         seed=False,
     ),
+    row(
+        name="create",
+        fugue_action="create",
+        selection="optional",
+        prompt="required",
+        result="document",
+        count={"max": 4},
+        inputs=[
+            {"name": "size", "choices": ["square", "landscape", "portrait"], "default": "square"},
+            {
+                "name": "result_as",
+                "choices": ["image", "layer"],
+                "default": "image",
+                "fugue_actions": {"image": "create", "layer": "create-layer"},
+                "results": {"image": "document", "layer": "layer"},
+            },
+        ],
+    ),
 ]
 
 
@@ -164,6 +182,149 @@ def test_cutout_with_a_selection_hands_over_that_area_and_its_context(env, world
     assert world.server.called("engine.execute:image.crop") == [{"x": 264, "y": 0, "width": 712, "height": 842}]
     assert "--selection" in acted(env)
     assert world.server.pasted_at == [[264, 0]]
+
+
+# --- create: a picture from words, as a new image or a layer
+
+
+def test_create_opens_a_new_image_and_reads_nothing_of_the_picture_or_its_selection(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)  # a new image is not made in the selection
+    world.server.psd_size = (1216, 832)
+    code, events = run(
+        capsys, "create", "--prompt", "a red barn  in a field", "--input", "size=landscape", "--seed", "3"
+    )
+    assert code == 0 and events[-1]["layer"] is None and events[-1]["document"] == "a red barn in a field"
+    assert "documents" not in events[-1] and "variations" not in events[-1]
+    args = acted(env)
+    assert args[3] == "create" and args[args.index("--prompt") + 1] == "a red barn  in a field"
+    assert args[args.index("--set") + 1] == "size=Landscape" and args[args.index("--seed") + 1] == "3"
+    assert "--selection" not in args and "--count" not in args
+    calls = calls_of(env)
+    assert [c[:2] for c in calls if c[1] in ("import", "new")] == [["canvas", "new"]]  # no picture was sent
+    assert world.server.called("engine.execute:image.duplicate") == [  # only the result becomes a document
+        {"name": "a red barn in a field", "mergedOnly": True}
+    ]
+    assert world.server.called("engine.execute:select.saveSelection") == []
+    assert world.server.names() == ["nook.jpg", "a red barn in a field"] and world.server.active == 1
+    nook = world.server.docs[0]
+    assert nook["history"] == ["Open"] and nook["selection"] == SELECTION
+    assert sorted(c[2] for c in calls if c[1] == "rm") == ["canvas-1", "canvas-2"]
+    assert list(world.exchange.iterdir()) == []
+
+
+def test_a_long_prompt_names_the_document_by_its_first_words():
+    named = ACTIONS["create"].title("nook.jpg", Params(prompt="a very long description of a small red barn in a field"))
+    assert named == "a very long description of a small red…"
+    assert ACTIONS["create"].title("nook.jpg", Params(prompt="x" * 60)) == "x" * 40 + "…"
+    assert ACTIONS["create"].title("nook.jpg", Params(prompt="short")) == "short"
+
+
+def test_create_as_a_layer_with_no_selection_covers_the_picture(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, size=1024)
+    world.server.psd_size = (1024, 1024)
+    world.server.psd_layers = [("Create", True), ("Picture", False)]
+    code, events = run(capsys, "create", "--prompt", "a barn", "--input", "result_as=layer")
+    assert code == 0 and events[-1]["layer"] == "Create" and events[-1]["document"] is None
+    args = acted(env)
+    assert args[3] == "create-layer" and "--selection" not in args and "result_as=layer" not in args
+    assert next(c for c in calls_of(env) if c[1] == "new")[2:4] == ["--size", "1024x1024"]  # the whole picture's shape
+    assert world.server.called("engine.execute:image.duplicate") == []  # nothing to hand over: no copy, no save
+    assert world.server.called("app.save") == []
+    assert world.server.docs[0]["history"] == ["Open", "Copy layer"] and world.server.pasted_at == [[0, 0]]
+    assert list(world.exchange.iterdir()) == []
+
+
+def test_create_as_a_layer_hands_over_only_the_selections_shape(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    world.server.psd_size = (200, 330)
+    world.server.psd_layers = [("Create", True), ("Picture", False)]
+    code, events = run(capsys, "create", "--prompt", "a barn", "--input", "result_as=layer", "--input", "size=portrait")
+    assert code == 0 and events[-1]["layer"] == "Create"
+    args = acted(env)
+    assert args[3] == "create-layer" and "--selection" in args and args[args.index("--set") + 1] == "size=Portrait"
+    # Exactly the selection's box, no context round it: the picture itself is not saved, only its mask.
+    assert world.server.called("engine.execute:image.crop") == [{"x": 520, "y": 240, "width": 200, "height": 330}]
+    assert next(c for c in calls_of(env) if c[1] == "new")[2:4] == ["--size", "200x330"]
+    assert len(world.server.called("app.save")) == 1 and world.server.pasted_at == [[520, 240]]
+    assert world.server.docs[0]["history"] == ["Open", "Copy layer"]
+    assert list(world.exchange.iterdir()) == []
+
+
+def test_create_variations_as_new_images_open_one_each_with_the_first_in_front(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    code, events = run(capsys, "create", "--prompt", "a barn", "--count", "2", "--seed", "5")
+    assert code == 0
+    done = events[-1]
+    assert done["document"] == "a barn (1 of 2)" and done["documents"] == ["a barn (1 of 2)", "a barn (2 of 2)"]
+    assert "variations" not in done and "job" not in done  # nothing to pick from: each is its own picture
+    assert world.server.names() == ["nook.jpg", "a barn (1 of 2)", "a barn (2 of 2)"] and world.server.active == 1
+    args = acted(env)
+    assert args[args.index("--count") + 1] == "2"
+    exports = [c[2] for c in calls_of(env) if c[1] == "export"]
+    assert exports == ["canvas-2", "canvas-3"]  # each variation's canvas
+    assert sorted(c[2] for c in calls_of(env) if c[1] == "rm") == ["canvas-1", "canvas-2", "canvas-3"]
+    assert world.server.docs[0]["history"] == ["Open"] and list(world.exchange.iterdir()) == []
+
+
+def test_create_variations_as_layers_land_as_one_group(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    world.server.psd_size = (1024, 1024)
+    world.server.psd_layers = [("Create (2 of 2)", True, False), ("Create (1 of 2)", True, True), ("Picture", False)]
+    code, events = run(capsys, "create", "--prompt", "a barn", "--count", "2", "--input", "result_as=layer")
+    assert code == 0
+    done = events[-1]
+    assert done["layer"] == "Create" and [v["layer"] for v in done["variations"]] == [
+        "Create (1 of 2)",
+        "Create (2 of 2)",
+    ]
+    assert "documents" not in done and done["job"]
+    assert len(world.server.docs[0]["history"]) == 2  # Open, and one step for the group
+
+
+def test_a_created_layer_variation_is_kept_where_the_selection_was(world):
+    """pick, keep and discard are the job's, whatever made the group: the kept layer lands in the selection's box."""
+    world.server.add_document("nook.jpg", 1024, 1024, SELECTION)
+    world.server.psd_size = (200, 330)
+    world.server.psd_layers = [("Create (2 of 2)", True, False), ("Create (1 of 2)", True, True), ("Picture", False)]
+    params = Params(prompt="a barn", count=2, inputs={"result_as": "layer"})
+    job = run_job(ACTIONS["create"], params, world.setup)
+    assert job.state is State.DONE and job.layer == "Create" and len(job.variations) == 2
+    assert world.server.pasted_at == [[520, 240]]
+    answer = world.variations().keep(job.id, 2)
+    assert answer == {"event": "kept", "job": job.id, "kept": [2], "layer": "Create"}
+    assert world.server.pasted_at[-1] == [520, 240]
+    assert world.server.docs[0]["history"] == ["Open", "Copy layer"]
+
+
+def test_what_a_run_asks_of_the_selection_follows_its_result():
+    create = ACTIONS["create"]
+    assert create.selection_for(Params()) == "none"  # a new image
+    assert create.selection_for(Params(inputs={"result_as": "layer"})) == "optional"
+    assert create.result_for(Params()) == "document"
+    assert create.result_for(Params(inputs={"result_as": "layer"})) == "layer"
+    assert (
+        ACTIONS["fill"].selection_for(Params()) == "required" and ACTIONS["upscale"].selection_for(Params()) == "none"
+    )
+    assert create.action_for(Params()) == "create"
+    assert create.action_for(Params(inputs={"result_as": "layer"})) == "create-layer"
+
+
+def test_create_needs_words_and_takes_no_more_than_four_variations(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    code, events = run(capsys, "create")
+    assert code == 1 and "needs a prompt" in events[-1]["reason"] and calls_of(env) == []
+    code, events = run(capsys, "create", "--prompt", "a barn", "--count", "5")
+    assert code == 1 and events[-1]["reason"] == "--count is a number from 1 to 4, not 5."
+    code, events = run(capsys, "create", "--prompt", "a barn", "--input", "size=wide")
+    assert code == 1 and events[-1]["reason"] == 'Size must be one of square, landscape, portrait, not "wide".'
+    code, events = run(capsys, "create", "--prompt", "a barn", "--input", "result_as=window")
+    assert code == 1 and events[-1]["reason"] == 'Result_as must be one of image, layer, not "window".'
 
 
 # --- grow

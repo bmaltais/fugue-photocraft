@@ -14,6 +14,7 @@ from typing import Any
 from .crop import CONTEXT_MARGIN
 
 REQUIRED, OPTIONAL, NONE = "required", "optional", "none"
+MAX_TITLE = 40  # characters of the prompt in the name of a document it makes
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ class Input:
     strip: str = ""  # a suffix taken off the value before Fugue gets it ("25%" is `--percent 25`)
     # Per choice, the Fugue action it runs (an id from `fugue canvas actions`), for an input that picks the method.
     fugue_actions: Mapping[str, str] = field(default_factory=dict)
+    # Per choice, what the result is in PhotoCraft (a key of `results.RESULTS`), for an input that picks it (Create).
+    results: Mapping[str, str] = field(default_factory=dict)
     # For an input whose choices depend on another input's value: that input's name, and the choices for each of its
     # values. `choices` stays what the default value offers, so a program that ignores this still sends a valid one.
     follows: str = ""
@@ -45,6 +48,9 @@ class Input:
     # Only a value other than the default reaches Fugue, so a Fugue without the input is untouched at the default.
     bounds: tuple[int, int] | None = None
     advanced: bool = False  # for a program: shown apart from the everyday inputs (the panel's Advanced fold)
+    as_word: bool = (
+        False  # Fugue's choice is a word with a capital ("landscape" is `Landscape`), as the task bar words it
+    )
 
     def as_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "choices": list(self.choices), "default": self.default}
@@ -54,6 +60,8 @@ class Input:
             out["advanced"] = True
         if self.fugue_actions:
             out["fugue_actions"] = dict(self.fugue_actions)
+        if self.results:
+            out["results"] = dict(self.results)
         if self.follows:
             out["depends_on"] = {"input": self.follows, "choices": {k: list(v) for k, v in self.choices_by.items()}}
         return out
@@ -77,7 +85,8 @@ class Input:
     def fugue_args(self, value: str) -> list[str]:
         if self.bounds and int(value) == int(self.default):
             return []  # the default changes nothing: Fugue is not told
-        return [part.format(value.removesuffix(self.strip)) for part in self.fugue]
+        said = value.removesuffix(self.strip)
+        return [part.format(said.capitalize() if self.as_word else said) for part in self.fugue]
 
 
 @dataclass(frozen=True)
@@ -97,6 +106,8 @@ class Action:
     document_name: str = ""  # the new document's name, for a result that is one: {name} and every input's name
     count_max: int = 1  # how many variations one run can make; 1 for an action that makes one result
     group: str = ""  # the name of the group several variations land in
+    # Fugue reads no pixel of the picture (Create): it gets a blank canvas and only the selection's mask is handed over.
+    blank: bool = False
 
     def as_json(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -146,6 +157,18 @@ class Action:
                 return item.fugue_actions[values[item.name]]
         return self.fugue_action
 
+    def result_for(self, params: Params) -> str:
+        """What the result is in PhotoCraft: the chosen one's, else the row's."""
+        values = self.values(params)
+        for item in self.inputs:
+            if item.results:  # a value that is none of the choices is the person's mistake, said by `problems`
+                return item.results.get(values[item.name], self.result)
+        return self.result
+
+    def selection_for(self, params: Params) -> str:
+        """What this run asks of the selection: a new document of its own is not made in the selection."""
+        return NONE if self.result_for(params) == "document" else self.selection
+
     def fugue_args(self, params: Params) -> list[str]:
         """The `fugue canvas act` arguments after the canvas id and the action id."""
         args: list[str] = []
@@ -163,8 +186,12 @@ class Action:
         return args
 
     def title(self, name: str, params: Params) -> str:
-        """The name of the document a `document` result becomes."""
-        return self.document_name.format(name=name, **self.values(params))
+        """The name of a `document` result: {name} (the picture's), {prompt} (its first words), every input."""
+        said = " ".join((params.prompt or "").split())
+        if len(said) > MAX_TITLE:
+            cut = said[:MAX_TITLE]
+            said = (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(",;:.") + "…"
+        return self.document_name.format(name=name, prompt=said, **self.values(params))
 
 
 REPAINT_MARGIN = Input(
@@ -235,6 +262,30 @@ ACTIONS: dict[str, Action] = {
             result="layer",
             base_name="Cutout",
             on_layer=True,
+        ),
+        Action(
+            "create",
+            "create",
+            selection=OPTIONAL,  # a layer is made in the selection if there is one, else over the picture
+            prompt=REQUIRED,
+            seed=True,
+            result="document",
+            inputs=(
+                Input("size", ("square", "landscape", "portrait"), "square", ("--set", "size={}"), as_word=True),
+                Input(
+                    "result_as",
+                    ("image", "layer"),
+                    "image",
+                    (),
+                    fugue_actions={"image": "create", "layer": "create-layer"},
+                    results={"image": "document", "layer": "layer"},
+                ),
+            ),
+            document_name="{prompt}",
+            margin=0,  # the layer is the selection's box: no context is handed over
+            blank=True,  # a picture from words reads no pixel of the document
+            count_max=4,
+            group="Create",
         ),
     )
 }

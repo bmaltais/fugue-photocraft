@@ -68,6 +68,8 @@ def _dispatch(home, args, stderr, pause, wait_for_cancel) -> None:
         sub = "layer " + args[2]
     if sub == "import":
         _reply({"canvas": "canvas-1", "width": 1, "height": 1})
+    elif sub == "new":  # a blank canvas, as Create's layer and new image are made on
+        _reply({"canvas": "canvas-1"})
     elif sub == "runs":
         events = home / "events.jsonl"
         lines = [json.loads(line) for line in events.read_text().splitlines()] if events.exists() else []
@@ -126,13 +128,17 @@ def _act(home, args, mode, stderr, pause, wait_for_cancel) -> None:
         wait_for_cancel()
     if (home / "act_error").exists():
         _fail(*json.loads((home / "act_error").read_text()))
-    made = {"canvas": args[2], "status": "ok", "layers": [{"name": "Fill 1", "visible": True}]}
+    base = "Create" if args[3] == "create-layer" else "Fill 1"
+    made = {"canvas": args[2], "status": "ok", "layers": [{"name": base, "visible": True}]}
     if count > 1:
-        made["layers"] = [{"name": f"Fill 1 ({n} of {count})", "visible": n == 1} for n in range(1, count + 1)]
+        made["layers"] = [{"name": f"{base} ({n} of {count})", "visible": n == 1} for n in range(1, count + 1)]
         first = seed if seed is not None else 100
         made["runs"] = [{"run": f"run-{n}", "seed": first + n - 1} for n in range(1, count + 1)]
     if args[3] in ("upscale", "upscale-best-detail"):
         made["canvases"] = ["canvas-2"]
+    if args[3] == "create":  # a canvas for each run, and no layer on the one it ran on
+        made["canvases"] = [f"canvas-{n + 1}" for n in range(1, count + 1)]
+        made["layers"] = []
     _reply(made)
 
 

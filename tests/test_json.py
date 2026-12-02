@@ -320,6 +320,7 @@ def test_without_json_nothing_is_asked_of_fugue_but_the_fill(env, world, capsys)
     assert "one new layer with a mask" in out and out.count("\n") == 1
     assert [c[:2] for c in fake_fugue.calls(env["fg_home"])] == [
         ["canvas", "import"],
+        ["canvas", "layer"],
         ["canvas", "act"],
         ["canvas", "export"],
         ["canvas", "rm"],

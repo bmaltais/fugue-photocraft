@@ -65,6 +65,7 @@ class Job:
     reason: str | None = None  # why it failed, or was cancelled
     saved_to: str | None = None  # where a result was kept when it could not be pasted
     layer: str | None = None  # the name of the layer pasted into the document
+    document: str | None = None  # the name of the document made
     timings: dict[str, float] = field(default_factory=dict)
     on_state: Callable[[State], None] | None = field(default=None, repr=False, compare=False)  # told of each new state
 

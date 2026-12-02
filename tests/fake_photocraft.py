@@ -22,9 +22,13 @@ class FakePhotoCraft:
         self.token = token
         self.version = version
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.pasted_at: list[Any] = []
+        self.anchors: list[Any] = []
         self.docs: list[dict[str, Any]] = []
         self.active = 0
-        self.psd_size = (100, 100)  # what a PSD opened by app.open measures
+        self.psd_size = (100, 100)  # what a file opened by app.open measures
+        self.psd_layers: list[tuple[str, bool]] | None = None  # (name, has a mask), top first; default: Fill 1, Picture
+        self.coalesce = True  # whether a `coalesce` key joins an edit to the step before it, as PhotoCraft 0.23.1 does
         self._next_layer = 10
         self._lock = threading.Lock()
         owner = self
@@ -60,6 +64,8 @@ class FakePhotoCraft:
                 "selection": selection,
                 "channels": [],
                 "layers": [self._layer("Background", "Pixel")],
+                "undo": [],
+                "coalesce": None,
             }
         )
         self.active = len(self.docs) - 1
@@ -76,6 +82,14 @@ class FakePhotoCraft:
 
     def called(self, command: str) -> list[dict[str, Any]]:
         return [p for m, p in self.calls if m == command]
+
+    def _record(self, doc: dict[str, Any], label: str, key: str | None) -> None:
+        """One history step for an edit, unless its `coalesce` key joins it to the step before."""
+        if not (self.coalesce and key and doc["coalesce"] == key):
+            doc["undo"].append((doc["width"], doc["height"], list(doc["layers"]), doc["selection"]))
+            doc["history"].append(label)
+        doc["revision"] += 1
+        doc["coalesce"] = key
 
     def _layer(self, name: str, kind: str, *, mask: bool = False) -> dict[str, Any]:
         self._next_layer += 1
@@ -135,10 +149,8 @@ class FakePhotoCraft:
             if not (self.root / path).exists():
                 raise ValueError(f"{path} is not there")
             index = self.add_document(Path(path).name, *self.psd_size)
-            self.docs[index]["layers"] = [
-                self._layer("Fill 1", "Pixel", mask=True),
-                self._layer("Background", "Pixel"),
-            ]
+            wanted = self.psd_layers or [("Fill 1", True), ("Picture", False)]
+            self.docs[index]["layers"] = [self._layer(name, "Pixel", mask=mask) for name, mask in wanted]
             return {"name": Path(path).name, "path": path, "warnings": []}
         raise KeyError(method)
 
@@ -160,7 +172,7 @@ class FakePhotoCraft:
             }
         if command == "image.duplicate":
             src = self.docs[self.active]
-            copy = {**src, "name": p["name"], "path": None, "revision": 1, "history": ["Open"]}
+            copy = {**src, "name": p["name"], "path": None, "revision": 1, "history": ["Open"], "undo": []}
             copy["layers"] = [self._layer("Background", "Pixel")]
             copy["channels"] = list(src["channels"])
             self.docs.append(copy)
@@ -199,11 +211,26 @@ class FakePhotoCraft:
             wanted = [layer for layer in source["layers"] if layer["id"] in p["layers"]]
             if len(wanted) != len(p["layers"]):
                 raise ValueError("no such layer")
+            self._record(target, "Copy layer", p.get("coalesce"))
             target["layers"] = [
                 *[self._layer(layer["name"], "Pixel", mask=layer["hasMask"]) for layer in wanted],
                 *target["layers"],
             ]
-            target["history"].append("Copy layer")
-            target["revision"] += 1
+            self.pasted_at.append(p.get("offset"))
             return {"layers": [layer["id"] for layer in target["layers"][: len(wanted)]]}
+        if command == "image.canvasSize":
+            doc = self.docs[self.active]
+            self._record(doc, "Canvas Size", p.get("coalesce"))
+            self.anchors.append(p.get("anchor"))
+            doc["width"], doc["height"], doc["selection"] = p["width"], p["height"], None
+            return {"width": p["width"], "height": p["height"], "offset": [0, 0]}
+        if command == "edit.undo":
+            doc = self.docs[self.active]
+            if not doc["undo"]:
+                return False
+            doc["width"], doc["height"], doc["layers"], doc["selection"] = doc["undo"].pop()
+            doc["history"].pop()
+            doc["revision"] += 1
+            doc["coalesce"] = None
+            return True
         raise KeyError(command)

@@ -1,6 +1,6 @@
 # fugue-photocraft
 
-Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://github.com/storytold/photocraft): select an area, give a prompt, and the result comes back as one masked layer that one undo removes. Fill, Remove, Expand, Upscale, Cutout and Create (a picture from words) are there, and a fill or a Create can make up to 4 variations to choose from.
+Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://github.com/storytold/photocraft): select an area, give a prompt, and the result comes back as one masked layer that one undo removes. Fill, Remove, Expand, Upscale, Cutout and Create (a picture from words) are there, a fill or a Create layer can make up to 4 variations to choose from, and a Create as a new image opens up to 4 pictures.
 
 The companion talks to PhotoCraft over its local control channel (`photocraft --control`) and to Fugue through its command line (`fugue canvas act`). Nothing runs inside PhotoCraft itself: its own plug-ins are sandboxed WebAssembly filters with no network or file access.
 

@@ -2,9 +2,10 @@
 
 - `layer`: one new masked layer where the work was (a fill, a removal, a cutout). One history step. Several variations
   (Fugue's Count N) come as one group of masked layers, the first shown: still one `layer.copyToDocument`, one step.
-- `grow`: the document grows on one side and the new area, seam included, comes back as a layer. One history step:
-  the resize and the paste share a `coalesce` key, which PhotoCraft joins into one step, so one undo restores
-  the size and the layers. A result that came out as two steps is undone and refused, never shipped.
+- `grow`: the document grows on one side, or to a shape on both (the picture held in the middle), and the new area,
+  seam included, comes back as a layer (a growth in rounds, a big jump, comes as one pair of layers for each round).
+  One history step: the resize and the paste share a `coalesce` key, which PhotoCraft joins into one step, so one
+  undo restores the size and the layers. A result that came out as two steps is undone and refused, never shipped.
 - `document`: the result opens as a new unsaved document; the original is not touched.
 - `selection`: the result is a mask the picture's size and becomes the document's selection, replacing the one there.
   One history step; no layer and no pixel changes.
@@ -104,7 +105,10 @@ def hand_back_grow(back: Back) -> Handed:
         raise ControlError("Fugue's result is not bigger than the picture, so there is nothing to grow into.")
     rows = pc.result_layers(source, back.base)
     pc.check_unmoved(origin)
-    pc.grow(origin, size, ANCHOR[back.values["side"]], back.key)
+    # A shape grows the same on both sides (Fugue's `--ratio`): the picture is held in the middle. One side holds it
+    # at the edge opposite.
+    anchor = "center" if back.values.get("ratio", "none") != "none" else ANCHOR[back.values["side"]]
+    pc.grow(origin, size, anchor, back.key)
     try:
         names = pc.paste(origin, source, rows, (0, 0), back.key).names
     except ControlError:

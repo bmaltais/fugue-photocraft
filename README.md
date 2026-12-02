@@ -42,7 +42,7 @@ Both routes authenticate by challenge: the control token is never sent, and the 
 | --- | --- | --- | --- | --- |
 | `fill` | required | required | `repaint_margin` 0 to 50 | one masked layer; `--count 2` to `4`: that many, in one group |
 | `remove` | required | no | `repaint_margin` 0 to 50 | one masked layer, the selection filled from its surroundings |
-| `expand` | ignored | optional | `side` right, left, top, bottom; `amount` 25%, 50% | the picture grows on that side; the new area and its seam are one new layer |
+| `expand` | ignored | optional | `ratio` none, original, 1:1, 5:4, 4:3, 3:2, 16:9; `orientation` landscape, portrait (for 5:4 to 16:9); `side` right, left, top, bottom and `amount` 25%, 50% (for `ratio` none) | the picture grows on one side, or to the shape on both sides, held in the middle; the new area and its seam are one new layer (a big jump is rounds of Fugue's, one pair of layers each) |
 | `upscale` | ignored | no | `method` fast, best; `scale` 2x, 4x (fast) or 2x, 3x (best) | a new document, "NAME (upscaled 2x)"; the original is untouched |
 | `cutout` | optional | no | | one masked layer: Fugue's Remove Background on the selection, or on the whole picture without one |
 | `select` | optional (the area to look in) | required | | PhotoCraft's own selection: what the words name, replacing the one there |
@@ -63,14 +63,21 @@ Both routes authenticate by challenge: the control token is never sent, and the 
 
 ```json
 [{"name": "expand", "fugue_action": "expand", "selection": "none", "prompt": "optional", "seed": true,
-  "inputs": [{"name": "side", "choices": ["left", "right", "top", "bottom"], "default": "right"},
-             {"name": "amount", "choices": ["25%", "50%"], "default": "25%"}],
+  "inputs": [{"name": "ratio", "choices": ["none", "original", "1:1", "5:4", "4:3", "3:2", "16:9"], "default": "none"},
+             {"name": "orientation", "choices": ["landscape", "portrait"], "default": "landscape",
+              "only_when": {"input": "ratio", "choices": ["5:4", "4:3", "3:2", "16:9"]}},
+             {"name": "side", "choices": ["left", "right", "top", "bottom"], "default": "right",
+              "only_when": {"input": "ratio", "choices": ["none"]}},
+             {"name": "amount", "choices": ["25%", "50%"], "default": "25%",
+              "only_when": {"input": "ratio", "choices": ["none"]}}],
   "result": "grow"}, ...]
 ```
 
 An input that is a number, not a choice (`repaint_margin`), has `"choices": []`, a `"range": {"min": 0, "max": 50}` and `"default": "0"` (a string, as every default), and `"advanced": true` when a program should show it apart from the everyday inputs (the Fugue panel puts it under an Advanced fold). A program that does not know `range` sees an input with no choices and can leave it out; the companion then uses the default.
 
 An input can carry more, as data: `method` has `"fugue_actions": {"fast": "upscale", "best": "upscale-best-detail"}` (the Fugue action each choice runs; the row's `fugue_action` is the default choice's), and `scale` has `"depends_on": {"input": "method", "choices": {"fast": ["2x", "4x"], "best": ["2x", "3x"]}}` (its own `choices` are the default method's, so a program that ignores `depends_on` still sends a valid one). `best` is SeedVR2 through Fugue's Restore Image, refused above about 16.8 megapixels of result; `fast` is Real-ESRGAN.
+
+An input can say that it only matters while another has certain values: `orientation` has `"only_when": {"input": "ratio", "choices": ["5:4", "4:3", "3:2", "16:9"]}`, `side` and `amount` the choice `none`. Outside them the companion sends nothing to Fugue for it (`ratio` none is `--expand SIDE --percent N`, a shape is `--ratio R [--orientation O]`, the same on both sides, 16 px at most off the shape), and a program shows no row for it. A program that ignores `only_when` shows more rows than are used and still sends valid values.
 
 An input can also say what the result is: `result_as` has `"results": {"image": "document", "layer": "layer"}`; the row's `result` is the default choice's. A `document` result of `--count N` is N documents, `done` then has `"documents": [NAME, ...]` (and `document` is the first), and there is nothing to pick from.
 

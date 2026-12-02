@@ -3,6 +3,7 @@
 import json
 
 import fake_fugue
+import pytest
 from conftest import attach
 
 from fugue_photocraft.actions import ACTIONS, Params
@@ -39,8 +40,25 @@ CONTRACT = [
         prompt="optional",
         result="grow",
         inputs=[
-            {"name": "side", "choices": ["left", "right", "top", "bottom"], "default": "right"},
-            {"name": "amount", "choices": ["25%", "50%"], "default": "25%"},
+            {"name": "ratio", "choices": ["none", "original", "1:1", "5:4", "4:3", "3:2", "16:9"], "default": "none"},
+            {
+                "name": "orientation",
+                "choices": ["landscape", "portrait"],
+                "default": "landscape",
+                "only_when": {"input": "ratio", "choices": ["5:4", "4:3", "3:2", "16:9"]},
+            },
+            {
+                "name": "side",
+                "choices": ["left", "right", "top", "bottom"],
+                "default": "right",
+                "only_when": {"input": "ratio", "choices": ["none"]},
+            },
+            {
+                "name": "amount",
+                "choices": ["25%", "50%"],
+                "default": "25%",
+                "only_when": {"input": "ratio", "choices": ["none"]},
+            },
         ],
     ),
     row(
@@ -146,7 +164,10 @@ def test_every_action_has_a_handler_for_its_result():
 def test_the_actions_list_in_words(capsys):
     assert main(["actions"]) == 0
     out = capsys.readouterr().out
-    assert "expand: grow; selection none, prompt optional, side (left/right/top/bottom, default right)" in out
+    assert (
+        "expand: grow; selection none, prompt optional, ratio (none/original/1:1/5:4/4:3/3:2/16:9, default none)" in out
+    )
+    assert "side (left/right/top/bottom, default right)" in out
 
 
 # --- layer results
@@ -366,6 +387,54 @@ def test_expand_grows_the_document_and_pastes_the_new_area_in_one_step(env, worl
     assert world.server.called("engine.execute:image.crop") == []
 
 
+def test_expand_to_a_shape_sends_the_ratio_not_the_side_and_holds_the_picture_in_the_middle(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    world.server.psd_size = (1824, 1024)  # a shape grows the same on both sides
+    world.server.psd_layers = [("Expand", True), ("Picture", False), ("Expanded area", False)]
+    code, events = run(
+        capsys, "expand", "--input", "ratio=16:9", "--input", "orientation=portrait", "--input", "side=left"
+    )
+    assert code == 0 and events[-1]["layer"] == "Expand"
+    args = acted(env)
+    assert args[args.index("--ratio") + 1] == "16:9" and args[args.index("--orientation") + 1] == "portrait"
+    assert "--expand" not in args and "--percent" not in args  # the side and the amount are for one side
+    assert world.server.anchors == ["center"] and world.server.pasted_at == [[0, 0]]
+    nook = world.server.docs[0]
+    assert (nook["width"], nook["height"]) == (1824, 1024) and nook["history"] == ["Open", "Canvas Size"]
+
+
+@pytest.mark.parametrize("value", ["original", "1:1"])
+def test_a_shape_with_one_way_round_sends_no_orientation(env, world, capsys, value):
+    attach(env, world.server)
+    open_nook(world)
+    world.server.psd_size = (1280, 1280)
+    assert run(capsys, "expand", "--input", f"ratio={value}", "--input", "orientation=portrait")[0] == 0
+    args = acted(env)
+    assert args[args.index("--ratio") + 1] == value and "--orientation" not in args and "--expand" not in args
+
+
+def test_one_side_sends_the_side_and_the_amount_and_no_ratio(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    world.server.psd_size = (1280, 1024)
+    assert run(capsys, "expand", "--input", "ratio=none", "--input", "side=left", "--input", "amount=50%")[0] == 0
+    args = acted(env)
+    assert "--ratio" not in args and "--orientation" not in args
+    assert args[args.index("--expand") + 1] == "left" and args[args.index("--percent") + 1] == "50"
+
+
+def test_a_ratio_that_is_not_offered_is_refused_in_words(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    code, events = run(capsys, "expand", "--input", "ratio=7:5")
+    assert (
+        code == 1
+        and events[-1]["reason"] == 'Ratio must be one of none, original, 1:1, 5:4, 4:3, 3:2, 16:9, not "7:5".'
+    )
+    assert calls_of(env) == []
+
+
 def test_one_undo_restores_the_size_and_the_layers(env, world, capsys):
     attach(env, world.server)
     open_nook(world)
@@ -514,7 +583,10 @@ def test_an_unknown_input_is_refused_and_says_what_there_is(env, world, capsys):
     attach(env, world.server)
     open_nook(world)
     code, events = run(capsys, "expand", "--input", "width=3")
-    assert code == 1 and events[-1]["reason"] == 'Expand has no input "width". Its inputs are side, amount.'
+    assert (
+        code == 1
+        and events[-1]["reason"] == 'Expand has no input "width". Its inputs are ratio, orientation, side, amount.'
+    )
     world.server.docs[0]["selection"] = SELECTION
     code, events = run(capsys, "remove", "--input", "x=1")
     assert code == 1 and events[-1]["reason"] == 'Remove has no input "x". Its inputs are repaint_margin.'

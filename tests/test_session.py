@@ -134,8 +134,7 @@ def test_a_running_photocraft_that_lets_nobody_in_is_agent_link_off(env, monkeyp
         session.find(env)
     words = str(raised.value)
     assert raised.value.code == Code.AGENT_LINK_OFF
-    assert "Edit \u203a Preferences \u203a AI Integrations\u2026" in words and "Allow Agent Control" in words
-    assert "Control Port" in words
+    assert "connectAgents = true" in words and str(session.settings_dir(env) / "config.toml") in words
 
 
 def test_a_photocraft_process_is_told_by_its_name(tmp_path):
@@ -152,7 +151,7 @@ def test_status_reports_the_agent_link_off_code(env, monkeypatch, capsys):
     assert main(["status", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["connected"] is False and report["code"] == "agent_link_off"
-    assert "AI Integrations" in report["reason"]
+    assert "connectAgents = true" in report["reason"]
 
 
 def test_status_connects_through_the_agent_link(env, settings, server, capsys):

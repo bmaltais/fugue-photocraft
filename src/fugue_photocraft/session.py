@@ -35,11 +35,6 @@ Route = Literal["agent_link", "launch"]
 NOT_LAUNCHED = (
     "PhotoCraft was not started by `fugue-photocraft launch`. Run that first, then select and fill in that PhotoCraft."
 )
-AGENT_LINK_OFF = (
-    "PhotoCraft is open but is not letting other programs in. In PhotoCraft, choose Edit \u203a Preferences \u203a "
-    "AI Integrations\u2026, make sure Allow Agent Control is ticked, enter a Control Port such as 7878 and click OK. "
-    "Nothing else is needed."
-)
 
 
 class NotLaunched(Exception):
@@ -186,6 +181,17 @@ def running_photocraft(proc: Path = Path("/proc")) -> bool:
     return False
 
 
+def agent_link_off(environ: Mapping[str, str]) -> str:
+    """How to let programs in. PhotoCraft 0.24 has no switch for it in its window on Linux without the ArtCraft
+    Launcher: Preferences' Control Port is saved but turns nothing on (`connectAgents`, "not in the dialog").
+    PhotoCraft rewrites the file, so it must be closed while the line changes."""
+    config = settings_dir(environ) / "config.toml"
+    return (
+        "PhotoCraft is open but is not letting other programs in. Close PhotoCraft, set "
+        f"connectAgents = true in the [integrations] section of {config}, and open it again."
+    )
+
+
 def find(environ: Mapping[str, str]) -> Session:
     """The PhotoCraft to work with: its own agent link if live, else the one `launch` started.
 
@@ -196,7 +202,7 @@ def find(environ: Mapping[str, str]) -> Session:
     if found:
         return found
     if running_photocraft():
-        raise NotLaunched(AGENT_LINK_OFF, Code.AGENT_LINK_OFF)
+        raise NotLaunched(agent_link_off(environ), Code.AGENT_LINK_OFF)
     raise NotLaunched(NOT_LAUNCHED, Code.NOT_LAUNCHED)
 
 

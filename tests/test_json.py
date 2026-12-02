@@ -67,6 +67,21 @@ def test_status_with_no_document_says_so(env, world, capsys):
     assert report["reason"] == "No document is open in PhotoCraft."
 
 
+def test_status_when_photocraft_refuses_the_document_call_for_another_reason(env, world, capsys):
+    attach(env, world.server)
+    original = world.server._command
+
+    def busy(command, params):
+        if command == "document.inspect":
+            raise ValueError("command `document.inspect` is not available right now: a dialog is open")
+        return original(command, params)
+
+    world.server._command = busy
+    code, _, report = status(capsys)
+    assert code == 0 and report["connected"] is True and report["document"] is None
+    assert "a dialog is open" in report["reason"]
+
+
 def test_status_when_photocraft_was_not_launched_by_us(env, capsys):
     code, _, report = status(capsys)
     assert code == 0 and report["connected"] is False and report["version"] is None

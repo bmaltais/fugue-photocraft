@@ -32,7 +32,7 @@ Only the active document's picture area around the selection crosses over, so a 
 
 `status`, `launch` and `fill` take `--json`, for a program (the Fugue window's PhotoCraft panel) that runs this command and reads its stdout. With `--json` stdout carries JSON and nothing else; what a person would read stays on stderr. Without it nothing changes.
 
-`status --json` prints one object and exits 0 whether or not PhotoCraft is there. It makes one connection and one `document.inspect` call (about 10 ms), so it can be polled once a second. A PhotoCraft that does not answer within 3 s counts as not connected.
+`status --json` prints one object and exits 0 whether or not PhotoCraft is there. It makes one connection and one `document.inspect` call (0.13 s for the whole command against a real PhotoCraft, Python's start included), so it can be polled once a second. A PhotoCraft that does not answer within 3 s counts as not connected.
 
 ```json
 {"connected": true, "version": "0.23.1", "document": {"name": "nook.jpg", "width": 1024, "height": 768},

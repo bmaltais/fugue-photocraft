@@ -23,8 +23,9 @@ def probe(environ: Mapping[str, str], timeout: float | None = None) -> dict[str,
             report.update(connected=True, version=client.version)
             try:
                 info = client.execute("document.inspect")
-            except CallRefused:
-                report["reason"] = "No document is open in PhotoCraft."
+            except CallRefused as refused:
+                no_document = "no document" in str(refused).lower()
+                report["reason"] = "No document is open in PhotoCraft." if no_document else str(refused)
                 return report
             report["document"] = {"name": str(info["name"]), "width": int(info["width"]), "height": int(info["height"])}
             bounds = info.get("selectionBounds") if info.get("hasSelection") else None

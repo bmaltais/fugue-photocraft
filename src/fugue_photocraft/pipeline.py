@@ -120,7 +120,7 @@ def _generate(
         fugue.run(["canvas", "layer", "rename", canvas, "0", action.base_name])
         if watch:
             watch.start(tag)
-        act = ["canvas", "act", canvas, action.fugue_action, *action.fugue_args(params)]
+        act = ["canvas", "act", canvas, action.action_for(params), *action.fugue_args(params)]
         if mask:
             act += ["--selection", str(root / mask)]
         reply = fugue.run([*act, "--wait"], on_line=watch.on_line if watch else None)

@@ -41,7 +41,20 @@ CONTRACT = [
         prompt="none",
         seed=False,
         result="document",
-        inputs=[{"name": "scale", "choices": ["2x", "4x"], "default": "2x"}],
+        inputs=[
+            {
+                "name": "method",
+                "choices": ["fast", "best"],
+                "default": "fast",
+                "fugue_actions": {"fast": "upscale", "best": "upscale-best-detail"},
+            },
+            {
+                "name": "scale",
+                "choices": ["2x", "4x"],  # what the default method offers: an older panel sends a valid one
+                "default": "2x",
+                "depends_on": {"input": "method", "choices": {"fast": ["2x", "4x"], "best": ["2x", "3x"]}},
+            },
+        ],
     ),
     row(
         name="cutout",
@@ -256,6 +269,33 @@ def test_upscale_defaults_to_2x(world):
     job = run_job(ACTIONS["upscale"], Params(), world.setup)
     assert job.state is State.DONE and job.document == "nook.jpg (upscaled 2x)"
     assert "scale=2x" in acted(world)
+
+
+def test_upscale_best_detail_runs_the_other_fugue_action_with_its_own_scales(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    world.server.psd_size = (3072, 3072)
+    code, events = run(capsys, "upscale", "--input", "method=best", "--input", "scale=3x")
+    assert code == 0 and events[-1]["document"] == "nook.jpg (upscaled 3x)"
+    args = acted(env)
+    assert args[3] == "upscale-best-detail" and args[args.index("--set") + 1] == "scale=3x"
+    assert "method=best" not in args  # the method picks the action; Fugue's action has no such input
+
+
+def test_each_method_refuses_the_other_ones_scale():
+    for method, scale, offered in (("fast", "3x", "2x, 4x"), ("best", "4x", "2x, 3x")):
+        inputs = {"method": method, "scale": scale}
+        wanted = f'Scale must be one of {offered}, not "{scale}".'
+        assert ACTIONS["upscale"].problems(Params(inputs=inputs), False) == wanted
+    assert 'Method must be one of fast, best, not "slow"' in ACTIONS["upscale"].problems(
+        Params(inputs={"method": "slow"}), False
+    )
+
+
+def test_a_row_without_a_method_runs_its_own_action():
+    assert ACTIONS["upscale"].action_for(Params()) == "upscale"  # fast is the default
+    assert ACTIONS["upscale"].action_for(Params(inputs={"method": "best"})) == "upscale-best-detail"
+    assert ACTIONS["expand"].action_for(Params()) == "expand"
 
 
 def test_upscale_works_even_when_the_original_was_edited_meanwhile(world):

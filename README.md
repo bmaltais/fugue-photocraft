@@ -36,10 +36,11 @@ Only the active document's picture area around the selection crosses over, so a 
 
 ```json
 {"connected": true, "version": "0.23.1", "document": {"name": "nook.jpg", "width": 1024, "height": 768},
- "selection": {"x": 520, "y": 240, "width": 200, "height": 330}, "reason": null}
+ "selection": {"x": 520, "y": 240, "width": 200, "height": 330}, "reason": null, "code": null}
 ```
 
 - `reason` is plain words whenever there is something to fix, else `null`: not launched by us, PhotoCraft gone, an unsupported version (`connected` is false and `version` still names it), no document open, or no selection (`connected` is true, `selection` is `null`).
+- `code` is the stable form of `reason`, for a program: `null` when connected with a document and a selection, else one of `not_launched` (not started by `launch`), `not_answering` (gone, or no answer in 3 s), `unsupported_version`, `no_document`, `no_selection`, `refused` (PhotoCraft refused the document call, or answered in a way this companion cannot read). Match on `code`, never on the words of `reason`, which may change.
 - `document` and `selection` are `null` until there is one. Without `--json`, `status` prints the same as a sentence.
 
 `launch --json` prints `{"pid": 1234, "port": 41375}`, or `{"error": "plain words"}` and exits 1.

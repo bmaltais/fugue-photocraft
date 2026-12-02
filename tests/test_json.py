@@ -17,7 +17,7 @@ from fugue_photocraft.job import Job, State
 from fugue_photocraft.pipeline import run_job
 from fugue_photocraft.previews import Previews
 
-STATUS_KEYS = ["connected", "version", "document", "selection", "reason"]
+STATUS_KEYS = ["connected", "version", "document", "selection", "reason", "code"]
 
 
 def status(capsys):
@@ -44,6 +44,7 @@ def test_status_of_a_connected_photocraft_with_a_document_and_a_selection(env, w
         "document": {"name": "nook.jpg", "width": 1024, "height": 768},
         "selection": {"x": 520, "y": 240, "width": 200, "height": 330},
         "reason": None,
+        "code": None,
     }
     assert took < 0.3  # the panel asks about once a second
     # The version check, then the one document call; nothing else.
@@ -56,7 +57,7 @@ def test_status_with_no_selection_says_to_select(env, world, capsys):
     code, _, report = status(capsys)
     assert code == 0 and report["connected"] is True and report["selection"] is None
     assert report["document"] == {"name": "nook.jpg", "width": 1024, "height": 768}
-    assert "no selection" in report["reason"].lower()
+    assert "no selection" in report["reason"].lower() and report["code"] == "no_selection"
 
 
 def test_status_with_no_document_says_so(env, world, capsys):
@@ -64,7 +65,7 @@ def test_status_with_no_document_says_so(env, world, capsys):
     code, _, report = status(capsys)
     assert code == 0 and report["connected"] is True and report["version"] == "0.23.1"
     assert report["document"] is None and report["selection"] is None
-    assert report["reason"] == "No document is open in PhotoCraft."
+    assert report["reason"] == "No document is open in PhotoCraft." and report["code"] == "no_document"
 
 
 def test_status_when_photocraft_refuses_the_document_call_for_another_reason(env, world, capsys):
@@ -79,13 +80,13 @@ def test_status_when_photocraft_refuses_the_document_call_for_another_reason(env
     world.server._command = busy
     code, _, report = status(capsys)
     assert code == 0 and report["connected"] is True and report["document"] is None
-    assert "a dialog is open" in report["reason"]
+    assert "a dialog is open" in report["reason"] and report["code"] == "refused"
 
 
 def test_status_when_photocraft_was_not_launched_by_us(env, capsys):
     code, _, report = status(capsys)
     assert code == 0 and report["connected"] is False and report["version"] is None
-    assert "was not started by `fugue-photocraft launch`" in report["reason"]
+    assert "was not started by `fugue-photocraft launch`" in report["reason"] and report["code"] == "not_launched"
 
 
 def test_status_when_photocraft_has_gone(env, capsys):
@@ -97,6 +98,7 @@ def test_status_when_photocraft_has_gone(env, capsys):
     code, _, report = status(capsys)
     assert code == 0 and report["connected"] is False and report["document"] is None
     assert "does not answer" in report["reason"] and "launch" in report["reason"]
+    assert report["code"] == "not_answering"
 
 
 def test_status_of_an_unsupported_version_names_it(env, world, capsys):
@@ -106,7 +108,7 @@ def test_status_of_an_unsupported_version_names_it(env, world, capsys):
     code, _, report = status(capsys)
     assert code == 0 and report["connected"] is False
     assert report["version"] == "0.24.0" and report["document"] is None and report["selection"] is None
-    assert "0.24.0 is not supported" in report["reason"]
+    assert "0.24.0 is not supported" in report["reason"] and report["code"] == "unsupported_version"
 
 
 def test_status_when_photocraft_does_not_answer_in_time(env, world, capsys, monkeypatch):
@@ -126,7 +128,20 @@ def test_status_when_photocraft_does_not_answer_in_time(env, world, capsys, monk
     finally:
         release.set()
     assert code == 0 and report["connected"] is False and report["version"] is None
-    assert took < 2 and report["reason"]
+    assert took < 2 and report["reason"] and report["code"] == "not_answering"
+
+
+def test_status_when_photocraft_answers_in_a_way_it_cannot_read_is_refused(env, world, capsys):
+    attach(env, world.server)
+    original = world.server._command
+
+    def odd(command, params):
+        return {"name": "x"} if command == "document.inspect" else original(command, params)
+
+    world.server._command = odd
+    code, _, report = status(capsys)
+    assert code == 0 and report["connected"] is False and report["code"] == "refused"
+    assert "does not understand" in report["reason"]
 
 
 def test_status_without_json_is_a_sentence(env, world, capsys):

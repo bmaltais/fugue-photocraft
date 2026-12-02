@@ -57,6 +57,7 @@ class Fugue:
         self._echo = echo or (lambda line: print(line, file=sys.stderr, flush=True))
         self._process: subprocess.Popen[str] | None = None
         self._cancelled = threading.Event()
+        self._told: set[str] = set()
 
     def cancel(self) -> None:
         """Ctrl+C for Fugue: its run is cancelled. Safe to call from a signal handler."""
@@ -119,6 +120,40 @@ class Fugue:
         if self.cancelled:
             raise Cancelled
         return self._data("".join(out), process.returncode, tail)
+
+    def remove_canvas(self, canvas: str) -> None:
+        """Delete the canvas a job made, so fills do not pile up in the person's canvas list.
+
+        Runs even after a cancel (the cancel is over by now) and never raises: a failed clean-up must not
+        turn a good fill into a failed one. A Fugue without `canvas rm` (a usage error) keeps the canvas;
+        that is said once.
+        """
+        try:
+            done = subprocess.run(
+                [self.binary, "canvas", "rm", canvas, "--json"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                start_new_session=True,
+            )
+            reply = json.loads(done.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self._say_kept(f"Could not remove the canvas {canvas} from Fugue; it stays.")
+            return
+        if isinstance(reply, dict) and reply.get("ok") and done.returncode == 0:
+            return
+        errors = reply.get("errors") if isinstance(reply, dict) else None
+        if any(isinstance(e, dict) and e.get("code") == "usage" for e in errors or []):
+            self._say_kept(
+                "This Fugue cannot remove canvases (`canvas rm` needs a newer one); the canvases of fills stay."
+            )
+        else:
+            self._say_kept(f"Could not remove the canvas {canvas} from Fugue; it stays.")
+
+    def _say_kept(self, text: str) -> None:
+        if text not in self._told:
+            self._told.add(text)
+            self._echo(text)
 
     def _read_progress(self, process: subprocess.Popen[str], tail: list[str]) -> None:
         assert process.stderr is not None

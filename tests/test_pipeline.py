@@ -44,10 +44,24 @@ def test_a_selection_that_needs_the_whole_picture_is_not_cropped(world):
     assert world.server.called("engine.execute:layer.copyToDocument")[0]["offset"] == [0, 0]
 
 
+def rm_calls(world):
+    return sum(1 for call in world.fugue_calls() if call[:3] == ["canvas", "rm", "canvas-1"])
+
+
+def test_an_older_fugue_without_canvas_rm_does_not_fail_the_fill_and_is_told_once(world):
+    (world.fugue_home / "rm_mode").write_text("old")
+    open_nook(world)
+    assert run_job(FILL, PROMPT, world.setup).state is State.DONE
+    open_nook(world)
+    assert run_job(FILL, PROMPT, world.setup).state is State.DONE
+    assert rm_calls(world) == 2
+    assert len([line for line in world.said if "cannot remove canvases" in line]) == 1
+
+
 def test_fugue_gets_the_picture_the_mask_the_prompt_and_the_seed(world):
     open_nook(world)
     run_job(FILL, PROMPT, world.setup)
-    imported, acted, exported = world.fugue_calls()
+    imported, acted, exported, removed = world.fugue_calls()
     assert imported[:3] == ["canvas", "import", str(world.exchange / imported[2].rsplit("/", 1)[1])]
     assert imported[2].endswith("-picture.png")
     assert acted[:4] == ["canvas", "act", "canvas-1", "generative-fill"]
@@ -56,6 +70,7 @@ def test_fugue_gets_the_picture_the_mask_the_prompt_and_the_seed(world):
     assert acted[acted.index("--selection") + 1].endswith("-mask.png")
     assert "--wait" in acted and "--json" in acted
     assert exported[1] == "export" and exported[3].endswith("-result.psd")
+    assert removed[:3] == ["canvas", "rm", "canvas-1"]
 
 
 def test_photocraft_is_as_it_was_and_the_exchange_is_empty_after_a_job(world):
@@ -93,6 +108,7 @@ def test_fugues_own_words_are_shown_when_it_fails(world):
     job = run_job(FILL, PROMPT, world.setup)
     assert job.state is State.FAILED
     assert job.reason == "The model flux-2-klein is not on this machine. (Run fugue model get generative-fill)"
+    assert rm_calls(world) == 1  # the canvas goes after a failed act too
     assert world.server.names() == ["nook.jpg"] and world.server.docs[0]["history"] == ["Open"]
     assert list(world.exchange.iterdir()) == []
 
@@ -155,6 +171,7 @@ def test_ctrl_c_cancels_fugue_and_leaves_the_document_as_it_was(world):
     job = run_job(FILL, PROMPT, world.setup)
     assert job.state is State.CANCELLED
     assert (world.fugue_home / "interrupted").exists()  # Fugue got SIGINT
+    assert rm_calls(world) == 1  # the canvas goes even though the person cancelled
     assert world.server.called("engine.execute:layer.copyToDocument") == []
     assert world.server.names() == ["nook.jpg"] and world.server.docs[0]["history"] == ["Open"]
     assert list(world.exchange.iterdir()) == []

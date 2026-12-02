@@ -48,6 +48,13 @@ class Input:
     # Only a value other than the default reaches Fugue, so a Fugue without the input is untouched at the default.
     bounds: tuple[int, int] | None = None
     advanced: bool = False  # for a program: shown apart from the everyday inputs (the panel's Advanced fold)
+    # Only meaningful while another input has one of these values: (that input's name, its values). Outside them the
+    # input is not sent to Fugue and a program shows no row for it (Expand's side and amount are for one side, its
+    # orientation for a shape that has two ways round).
+    when: tuple[str, tuple[str, ...]] | None = None
+    silent: str = (
+        ""  # the value that says nothing to Fugue: no argument is sent for it (Expand's ratio `none`: grow on a side)
+    )
     as_word: bool = (
         False  # Fugue's choice is a word with a capital ("landscape" is `Landscape`), as the task bar words it
     )
@@ -58,6 +65,8 @@ class Input:
             out["range"] = {"min": self.bounds[0], "max": self.bounds[1]}
         if self.advanced:
             out["advanced"] = True
+        if self.when:
+            out["only_when"] = {"input": self.when[0], "choices": list(self.when[1])}
         if self.fugue_actions:
             out["fugue_actions"] = dict(self.fugue_actions)
         if self.results:
@@ -82,7 +91,15 @@ class Input:
             return f'{self.name.capitalize()} must be one of {", ".join(choices)}, not "{value}".'
         return None
 
-    def fugue_args(self, value: str) -> list[str]:
+    def applies(self, values: Mapping[str, str]) -> bool:
+        """Whether the inputs `values` leave this one meaningful."""
+        return self.when is None or values.get(self.when[0]) in self.when[1]
+
+    def fugue_args(self, value: str, values: Mapping[str, str] | None = None) -> list[str]:
+        if values is not None and not self.applies(values):
+            return []  # the choice that makes it meaningful is not made: Fugue is not told
+        if self.silent and value == self.silent:
+            return []
         if self.bounds and int(value) == int(self.default):
             return []  # the default changes nothing: Fugue is not told
         said = value.removesuffix(self.strip)
@@ -183,7 +200,7 @@ class Action:
             args += ["--count", str(params.count)]
         values = self.values(params)
         for item in self.inputs:
-            args += item.fugue_args(values[item.name])
+            args += item.fugue_args(values[item.name], values)
         if self.on_layer:
             args += ["--layer", self.base_name]
         return args
@@ -226,8 +243,25 @@ ACTIONS: dict[str, Action] = {
             seed=True,
             result="grow",
             inputs=(
-                Input("side", ("left", "right", "top", "bottom"), "right", ("--expand", "{}")),
-                Input("amount", ("25%", "50%"), "25%", ("--percent", "{}"), strip="%"),
+                # How the canvas grows: on one side by an amount (`none`), or to a shape, centred (Fugue's `--ratio`).
+                Input(
+                    "ratio",
+                    ("none", "original", "1:1", "5:4", "4:3", "3:2", "16:9"),
+                    "none",
+                    ("--ratio", "{}"),
+                    silent="none",
+                ),
+                Input(
+                    "orientation",
+                    ("landscape", "portrait"),
+                    "landscape",
+                    ("--orientation", "{}"),
+                    when=("ratio", ("5:4", "4:3", "3:2", "16:9")),
+                ),
+                Input(
+                    "side", ("left", "right", "top", "bottom"), "right", ("--expand", "{}"), when=("ratio", ("none",))
+                ),
+                Input("amount", ("25%", "50%"), "25%", ("--percent", "{}"), strip="%", when=("ratio", ("none",))),
             ),
         ),
         Action(

@@ -1,0 +1,7 @@
+fugue-photocraft
+Copyright 2026 Bernard Maltais
+
+Parts of the PhotoCraft hand-over (duplicate the picture before saving it, the
+selection saved through a channel, the result copied back with
+layer.copyToDocument) follow OpenFill, https://github.com/beckettharriman/openfill,
+licensed under the Apache License, Version 2.0.

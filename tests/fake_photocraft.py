@@ -50,13 +50,20 @@ class FakePhotoCraft:
         }
         self.duplicate_keeps_selection = version.startswith("0.23")  # 0.24's copy starts without one (#14593)
         self.coalesce = True  # whether a `coalesce` key joins an edit to the step before it, as PhotoCraft 0.23.1 does
+        self.idle_close: float | None = None  # seconds: a connection quiet this long is closed, as PhotoCraft 0.24 does
+        self.connections = 0
         self._next_layer = 10
         self._lock = threading.Lock()
         owner = self
 
         class Handler(socketserver.StreamRequestHandler):
             def handle(self) -> None:
-                owner._serve(self.rfile, self.wfile)
+                owner.connections += 1
+                self.request.settimeout(owner.idle_close)
+                try:
+                    owner._serve(self.rfile, self.wfile)
+                except TimeoutError:
+                    return  # quiet too long: the connection is closed
 
         class Server(socketserver.ThreadingTCPServer):
             allow_reuse_address = True

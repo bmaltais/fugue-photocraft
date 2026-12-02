@@ -1,0 +1,75 @@
+"""A job's life as a state machine: an enum of states, an enum of events, one transition function."""
+
+from __future__ import annotations
+
+import enum
+import time
+from dataclasses import dataclass, field
+
+
+class State(enum.Enum):
+    IDLE = "idle"
+    HANDING_OUT = "handing out"
+    GENERATING = "generating"
+    HANDING_BACK = "handing back"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+    @property
+    def final(self) -> bool:
+        return self in (State.DONE, State.FAILED, State.CANCELLED)
+
+
+class Event(enum.Enum):
+    START = "start"
+    HANDED_OUT = "handed out"
+    GENERATED = "generated"
+    HANDED_BACK = "handed back"
+    FAIL = "fail"
+    CANCEL = "cancel"
+
+
+_ABORTS = {Event.FAIL: State.FAILED, Event.CANCEL: State.CANCELLED}
+
+TRANSITIONS: dict[State, dict[Event, State]] = {
+    State.IDLE: {Event.START: State.HANDING_OUT, **_ABORTS},
+    State.HANDING_OUT: {Event.HANDED_OUT: State.GENERATING, **_ABORTS},
+    State.GENERATING: {Event.GENERATED: State.HANDING_BACK, **_ABORTS},
+    State.HANDING_BACK: {Event.HANDED_BACK: State.DONE, **_ABORTS},
+}
+
+
+class InvalidTransition(Exception):
+    pass
+
+
+class Refused(Exception):
+    """The job cannot start from what the person gave or selected. The message says what to change."""
+
+
+def transition(state: State, event: Event) -> State:
+    """The state after `event`, or InvalidTransition. Done, Failed and Cancelled end the job."""
+    try:
+        return TRANSITIONS.get(state, {})[event]
+    except KeyError:
+        raise InvalidTransition(f"{event.value!r} is not possible while the job is {state.value}") from None
+
+
+@dataclass
+class Job:
+    id: str
+    action: str
+    state: State = State.IDLE
+    reason: str | None = None  # why it failed, or was cancelled
+    saved_to: str | None = None  # where a result was kept when it could not be pasted
+    timings: dict[str, float] = field(default_factory=dict)
+
+    def send(self, event: Event, reason: str | None = None) -> State:
+        self.state = transition(self.state, event)
+        if self.state in (State.FAILED, State.CANCELLED):
+            self.reason = reason
+        return self.state
+
+    def timed(self, stage: str, started: float) -> None:
+        self.timings[stage] = round(time.monotonic() - started, 3)

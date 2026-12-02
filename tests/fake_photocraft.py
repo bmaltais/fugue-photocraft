@@ -1,0 +1,207 @@
+"""A fake PhotoCraft 0.23.1 control server for the tests: it records every call and answers as the real one does.
+
+Only what the companion uses is here. The shapes of the answers (document.inspect, ui.inspect, layer.list) were
+read from a real PhotoCraft 0.23.1; a crop drops the plain selection and keeps saved channels, a duplicate keeps
+the selection and becomes the active document, as there.
+"""
+
+from __future__ import annotations
+
+import json
+import socketserver
+import threading
+from pathlib import Path
+from typing import Any
+
+TOKEN = "ab" * 32
+
+
+class FakePhotoCraft:
+    def __init__(self, root: Path, *, version: str = "0.23.1", port: int = 0, token: str = TOKEN) -> None:
+        self.root = root
+        self.token = token
+        self.version = version
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.docs: list[dict[str, Any]] = []
+        self.active = 0
+        self.psd_size = (100, 100)  # what a PSD opened by app.open measures
+        self._next_layer = 10
+        self._lock = threading.Lock()
+        owner = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                owner._serve(self.rfile, self.wfile)
+
+        class Server(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self._server = Server(("127.0.0.1", port), Handler)
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+    # --- test helpers
+
+    def add_document(self, name: str, width: int, height: int, selection: list[int] | None = None) -> int:
+        self.docs.append(
+            {
+                "name": name,
+                "path": name,
+                "width": width,
+                "height": height,
+                "revision": 1,
+                "history": ["Open"],
+                "selection": selection,
+                "channels": [],
+                "layers": [self._layer("Background", "Pixel")],
+            }
+        )
+        self.active = len(self.docs) - 1
+        return self.active
+
+    def edit(self, index: int, step: str) -> None:
+        """The person does something in a document."""
+        doc = self.docs[index]
+        doc["history"].append(step)
+        doc["revision"] += 1
+
+    def names(self) -> list[str]:
+        return [d["name"] for d in self.docs]
+
+    def called(self, command: str) -> list[dict[str, Any]]:
+        return [p for m, p in self.calls if m == command]
+
+    def _layer(self, name: str, kind: str, *, mask: bool = False) -> dict[str, Any]:
+        self._next_layer += 1
+        return {"id": self._next_layer, "name": name, "kind": kind, "hasMask": mask}
+
+    # --- protocol
+
+    def _serve(self, rfile: Any, wfile: Any) -> None:
+        authed = False
+        for line in rfile:
+            message = json.loads(line)
+            if not authed:
+                authed = message.get("method") == "auth" and message["params"].get("token") == self.token
+                reply: dict[str, Any] = (
+                    {"id": message["id"], "ok": True, "result": {"authenticated": True}}
+                    if authed
+                    else {"id": message["id"], "ok": False, "error": "bad token"}
+                )
+            else:
+                with self._lock:
+                    reply = self._dispatch(message)
+            wfile.write((json.dumps(reply) + "\n").encode())
+            wfile.flush()
+
+    def _dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
+        method, params = message["method"], message.get("params") or {}
+        label = f"engine.execute:{params['command']}" if method == "engine.execute" else method
+        self.calls.append((label, params.get("params", {}) if method == "engine.execute" else params))
+        try:
+            if method == "engine.execute":
+                result = self._command(params["command"], params.get("params") or {})
+            else:
+                result = self._method(method, params)
+            return {"id": message["id"], "ok": True, "result": result}
+        except KeyError as error:
+            return {"id": message["id"], "ok": False, "error": f"unknown or missing {error}"}
+        except ValueError as error:
+            return {"id": message["id"], "ok": False, "error": str(error)}
+
+    def _method(self, method: str, params: dict[str, Any]) -> Any:
+        if method == "ui.inspect":
+            return {
+                "updates": {"currentVersion": self.version},
+                "session": {
+                    "active": self.active if self.docs else None,
+                    "documents": [
+                        {"index": i, "name": d["name"], "path": d["path"], "revision": d["revision"]}
+                        for i, d in enumerate(self.docs)
+                    ],
+                },
+            }
+        if method == "app.save":
+            (self.root / params["path"]).write_bytes(b"fake")
+            return {"path": params["path"], "warnings": []}
+        if method == "app.open":
+            path = params["path"]
+            if not (self.root / path).exists():
+                raise ValueError(f"{path} is not there")
+            index = self.add_document(Path(path).name, *self.psd_size)
+            self.docs[index]["layers"] = [
+                self._layer("Fill 1", "Pixel", mask=True),
+                self._layer("Background", "Pixel"),
+            ]
+            return {"name": Path(path).name, "path": path, "warnings": []}
+        raise KeyError(method)
+
+    def _command(self, command: str, p: dict[str, Any]) -> Any:
+        if command == "document.inspect":
+            doc = self.docs[p.get("document", self.active)]
+            selection = doc["selection"]
+            return {
+                "name": doc["name"],
+                "width": doc["width"],
+                "height": doc["height"],
+                "revision": doc["revision"],
+                "history": list(doc["history"]),
+                "hasSelection": selection is not None,
+                "selectionBounds": selection,
+                "layers": doc["layers"],
+            }
+        if command == "image.duplicate":
+            src = self.docs[self.active]
+            copy = {**src, "name": p["name"], "path": None, "revision": 1, "history": ["Open"]}
+            copy["layers"] = [self._layer("Background", "Pixel")]
+            copy["channels"] = list(src["channels"])
+            self.docs.append(copy)
+            self.active = len(self.docs) - 1
+            return {"document": self.active, "name": p["name"]}
+        if command == "select.saveSelection":
+            doc = self.docs[self.active]
+            if doc["selection"] is None:
+                raise ValueError("no selection")
+            doc["channels"].append(p["name"])
+            return {"channel": len(doc["channels"]) - 1, "document": self.active, "name": p["name"]}
+        if command == "image.crop":
+            doc = self.docs[self.active]
+            doc["width"], doc["height"], doc["selection"] = p["width"], p["height"], None
+            return {"x": p["x"], "y": p["y"], "width": p["width"], "height": p["height"]}
+        if command == "channel.duplicate":
+            doc = self.docs[self.active]
+            if p["channel"] not in doc["channels"]:
+                raise ValueError("missing or unknown `channel`")
+            index = self.add_document(p["name"], doc["width"], doc["height"])
+            return {"document": index}
+        if command == "document.activate":
+            if not 0 <= p["document"] < len(self.docs):
+                raise ValueError("no such document")
+            self.active = p["document"]
+            return None
+        if command == "file.close":
+            index = p["document"]
+            del self.docs[index]
+            self.active = min(self.active, len(self.docs) - 1) if self.active != index else max(0, index - 1)
+            return None
+        if command == "layer.list":
+            return {"layers": [{**layer, "depth": 0} for layer in self.docs[p["document"]]["layers"]]}
+        if command == "layer.copyToDocument":
+            source, target = self.docs[p["source"]], self.docs[p["document"]]
+            wanted = [layer for layer in source["layers"] if layer["id"] in p["layers"]]
+            if len(wanted) != len(p["layers"]):
+                raise ValueError("no such layer")
+            target["layers"] = [
+                *[self._layer(layer["name"], "Pixel", mask=layer["hasMask"]) for layer in wanted],
+                *target["layers"],
+            ]
+            target["history"].append("Copy layer")
+            target["revision"] += 1
+            return {"layers": [layer["id"] for layer in target["layers"][: len(wanted)]]}
+        raise KeyError(command)

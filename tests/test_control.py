@@ -1,0 +1,74 @@
+import pytest
+from fake_photocraft import TOKEN, FakePhotoCraft
+
+from fugue_photocraft.control import (
+    SUPPORTED_VERSIONS,
+    ControlClient,
+    ControlError,
+    UnsupportedVersion,
+    check_version,
+    series,
+)
+
+
+@pytest.fixture
+def server(tmp_path):
+    fake = FakePhotoCraft(tmp_path)
+    yield fake
+    fake.close()
+
+
+def test_the_version_table_names_series_not_patch_levels():
+    assert series("0.23.1") == "0.23"
+    assert series("0.23.9") == "0.23"
+    assert "0.23" in SUPPORTED_VERSIONS
+
+
+@pytest.mark.parametrize("version", ["0.23.0", "0.23.1", "0.23.12"])
+def test_a_supported_series_is_accepted(version):
+    check_version(version)
+
+
+@pytest.mark.parametrize("version", ["0.22.4", "0.24.0", "1.0.0", "nonsense"])
+def test_another_series_is_refused_in_plain_words(version):
+    with pytest.raises(UnsupportedVersion, match=f"PhotoCraft {version} is not supported.*0.23.x"):
+        check_version(version)
+
+
+def test_connect_reads_the_version(server):
+    with ControlClient.connect(server.port, TOKEN, timeout=5) as client:
+        assert client.version == "0.23.1"
+
+
+def test_connect_refuses_an_unsupported_photocraft(server):
+    server.version = "0.24.0"
+    with pytest.raises(UnsupportedVersion, match=r"0\.24\.0 is not supported"):
+        ControlClient.connect(server.port, TOKEN, timeout=5)
+
+
+def test_a_wrong_token_is_a_plain_error(server):
+    with pytest.raises(ControlError, match="refused the control token"):
+        ControlClient.connect(server.port, "00" * 32, timeout=5)
+
+
+def test_nothing_listening_says_how_to_start_it():
+    with pytest.raises(ControlError, match="launch"):
+        ControlClient.connect(1, TOKEN, timeout=1)
+
+
+def test_a_refused_call_carries_photocrafts_words(server):
+    with (
+        ControlClient.connect(server.port, TOKEN, timeout=5) as client,
+        pytest.raises(ControlError, match="no selection"),
+    ):
+        server.add_document("a.jpg", 10, 10)
+        client.execute("select.saveSelection", {"name": "x"})
+
+
+def test_a_token_file_is_read(server, tmp_path):
+    token = tmp_path / "token"
+    token.write_text(TOKEN + "\n")
+    with ControlClient.connect_with_token_file(server.port, token, timeout=5) as client:
+        assert client.version == "0.23.1"
+    with pytest.raises(ControlError, match="cannot be read"):
+        ControlClient.connect_with_token_file(server.port, tmp_path / "missing", timeout=5)

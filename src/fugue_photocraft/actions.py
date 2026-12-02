@@ -143,7 +143,6 @@ ACTIONS: dict[str, Action] = {
             prompt=NONE,
             seed=False,
             result="layer",
-            margin=0,
             base_name="Cutout",
             on_layer=True,
         ),

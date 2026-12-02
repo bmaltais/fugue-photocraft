@@ -131,16 +131,17 @@ def test_cutout_with_no_selection_works_on_the_whole_picture(env, world, capsys)
     assert world.server.docs[0]["history"] == ["Open", "Copy layer"]
 
 
-def test_cutout_with_a_selection_hands_over_exactly_that_area(env, world, capsys):
+def test_cutout_with_a_selection_hands_over_that_area_and_its_context(env, world, capsys):
     attach(env, world.server)
     open_nook(world, SELECTION)
-    world.server.psd_size = (200, 330)
+    world.server.psd_size = (712, 842)
     world.server.psd_layers = [("Cutout", True)]
     code, events = run(capsys, "cutout")
     assert code == 0 and events[-1]["layer"] == "Cutout"
-    assert world.server.called("engine.execute:image.crop") == [{"x": 520, "y": 240, "width": 200, "height": 330}]
+    # The selection and 256 px around it: Fugue reads the context, and a selection that fills the hand-over is refused.
+    assert world.server.called("engine.execute:image.crop") == [{"x": 264, "y": 0, "width": 712, "height": 842}]
     assert "--selection" in acted(env)
-    assert world.server.pasted_at == [[520, 240]]
+    assert world.server.pasted_at == [[264, 0]]
 
 
 # --- grow

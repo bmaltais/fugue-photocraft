@@ -1,14 +1,14 @@
 # fugue-photocraft
 
-Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://github.com/storytold/photocraft): select an area, give a prompt, and the result comes back as one masked layer that one undo removes.
+Use [Fugue](https://github.com/bmaltais/fugue) from inside [PhotoCraft](https://github.com/storytold/photocraft): select an area, give a prompt, and the result comes back as one masked layer that one undo removes. Fill, Remove, Expand, Upscale and Cutout are there.
 
 The companion talks to PhotoCraft over its local control channel (`photocraft --control`) and to Fugue through its command line (`fugue canvas act`). Nothing runs inside PhotoCraft itself: its own plug-ins are sandboxed WebAssembly filters with no network or file access.
 
-Status: the core and the command line work, and `--json` gives a panel in Fugue everything it needs (bmaltais/fugue#847). Supports PhotoCraft 0.23.x on Linux.
+Status: the core and the command line work, the five actions run, and `--json` gives a panel in Fugue everything it needs (bmaltais/fugue#847). Supports PhotoCraft 0.23.x on Linux.
 
 ## Use
 
-You need Python 3.13 or newer (standard library only), [uv](https://docs.astral.sh/uv/), PhotoCraft 0.23 and Fugue with its fill models (`fugue model get generative-fill`).
+You need Python 3.13 or newer (standard library only), [uv](https://docs.astral.sh/uv/), PhotoCraft 0.23 and Fugue with the models of the actions you use (`fugue model get generative-fill`, and so on; `fugue canvas actions` says what each needs).
 
 ```sh
 uv sync                                   # once, in this folder
@@ -26,11 +26,40 @@ uv run fugue-photocraft fill --prompt "a tall potted fern" [--seed 7]
 - Fugue's own errors (a missing model, no helper) are shown in Fugue's words.
 - Exit codes: 0 done, 1 failed or refused, 2 bad arguments, 130 cancelled.
 
-Only the active document's picture area around the selection crosses over, so a 12 MP picture costs about 3 s over Fugue's own run. Each fill makes one canvas in Fugue's own canvas store and removes it again with `fugue canvas rm` when the fill ends, however it ends. A Fugue older than that command keeps them (the companion says so once on stderr), and they can be deleted from Fugue's window.
+## Actions
+
+`fugue-photocraft actions` lists them; `fugue-photocraft run ACTION [--prompt TEXT] [--seed N] [--input NAME=VALUE]...` runs one on the active document. `fill --prompt TEXT` is a name for `run fill --prompt TEXT`.
+
+| Action | Selection | Prompt | Inputs (default first) | What comes back |
+| --- | --- | --- | --- | --- |
+| `fill` | required | required | | one masked layer |
+| `remove` | required | no | | one masked layer, the selection filled from its surroundings |
+| `expand` | ignored | optional | `side` right, left, top, bottom; `amount` 25%, 50% | the picture grows on that side; the new area and its seam are one new layer |
+| `upscale` | ignored | no | `scale` 2x, 4x | a new document, "NAME (upscaled 2x)"; the original is untouched |
+| `cutout` | optional | no | | one masked layer: Fugue's Remove Background on the selection, or on the whole picture without one |
+
+- A selection that an action ignores is left alone. A prompt or a seed given to an action that takes none is ignored.
+- **One undo.** Fill, Remove and Cutout add one history step. Expand is also one step: the canvas resize and the layer paste share a `coalesce` key, which PhotoCraft joins into one step, and if PhotoCraft ever kept them as two, the companion undoes both and fails rather than leave two steps. One undo restores the size, the layers and the selection. Upscale changes nothing in the original.
+- Only a selection bounds the hand-over (the selection plus 256 px); Expand, Upscale and a whole-picture Cutout hand over the whole picture.
+- Cutout needs Fugue's Remove Background pack, installed and trusted (`fugue pack add`). Without it Fugue says so, with the command that installs it, and that is the `failed` reason.
+- A refusal (no selection, a missing prompt, an input that is not offered) is a `failed` line in plain words and exit code 1; an unknown action or a malformed `--input` is exit code 2.
+
+`actions --json` prints the rows as a list, for a program that offers them:
+
+```json
+[{"name": "expand", "fugue_action": "expand", "selection": "none", "prompt": "optional", "seed": true,
+  "inputs": [{"name": "side", "choices": ["left", "right", "top", "bottom"], "default": "right"},
+             {"name": "amount", "choices": ["25%", "50%"], "default": "25%"}],
+  "result": "grow"}, ...]
+```
+
+`result` is `layer`, `grow` or `document`. `run ACTION --json` sends the events below; its `done` line is `{"event": "done", "layer": NAME or null, "document": NAME or null, "seconds": {...}}`.
+
+Only the active document's picture area around the selection crosses over, so a 12 MP picture costs about 3 s over Fugue's own run. Each job makes a canvas in Fugue's own canvas store (two for Upscale, which makes a canvas of its own) and removes it again with `fugue canvas rm` when the job ends, however it ends. A Fugue older than that command keeps them (the companion says so once on stderr), and they can be deleted from Fugue's window.
 
 ## JSON interface
 
-`status`, `launch` and `fill` take `--json`, for a program (the Fugue window's PhotoCraft panel) that runs this command and reads its stdout. With `--json` stdout carries JSON and nothing else; what a person would read stays on stderr. Without it nothing changes.
+`status`, `launch`, `actions`, `run` and `fill` take `--json`, for a program (the Fugue window's PhotoCraft panel) that runs this command and reads its stdout. With `--json` stdout carries JSON and nothing else; what a person would read stays on stderr. Without it nothing changes.
 
 `status --json` prints one object and exits 0 whether or not PhotoCraft is there. It makes one connection and one `document.inspect` call (0.13 s for the whole command against a real PhotoCraft, Python's start included), so it can be polled once a second. A PhotoCraft that does not answer within 3 s counts as not connected.
 
@@ -45,24 +74,24 @@ Only the active document's picture area around the selection crosses over, so a 
 
 `launch --json` prints `{"pid": 1234, "port": 41375}`, or `{"error": "plain words"}` and exits 1.
 
-`fill --prompt TEXT [--seed N] --json` prints one JSON object per line, flushed as each happens:
+`run ACTION ... --json` (and `fill --prompt TEXT [--seed N] --json`) prints one JSON object per line, flushed as each happens:
 
 ```json
 {"event": "state", "state": "handing_out"}
 {"event": "state", "state": "generating"}
 {"event": "progress", "step": 2, "of": 4, "preview": "/home/me/.cache/fugue-photocraft/exchange/fp-fill-3fa9c1-preview-2.png"}
 {"event": "state", "state": "handing_back"}
-{"event": "done", "layer": "a tall potted fern", "seconds": {"out": 0.7, "fugue": 9.4, "back": 0.5}}
+{"event": "done", "layer": "a tall potted fern", "document": null, "seconds": {"out": 0.7, "fugue": 9.4, "back": 0.5}}
 ```
 
 - `state` is `handing_out`, `generating` or `handing_back`, one line at each change of the job's state.
 - `progress` comes for each preview frame of the sampling. Fugue says only "preview frame", so `step` is the frame's number, and `of` is the number of frames expected, worked out from how far Fugue says the sampler is (frame 1 at 25% makes 4). `of` is `null` when Fugue did not say. `preview` is a copy of the frame in the exchange folder, a file of its own that never changes under the reader; `null` when the frame could not be found. The copies are deleted when the job ends, so read a frame when its line arrives.
-- Exactly one line ends the job: `done` (with the pasted layer's name and the seconds each part took), `failed` (`reason` in plain words; `saved_to` is where Fugue's result was kept when the document changed under the job, else `null`), or `cancelled`. A `fill` that cannot start at all (PhotoCraft not launched, no Fugue) gives just `failed`.
+- Exactly one line ends the job: `done` (with the pasted layer's or the new document's name and the seconds each part took), `failed` (`reason` in plain words; `saved_to` is where Fugue's result was kept when the document changed under the job, else `null`), or `cancelled`. A `run` that cannot start at all (PhotoCraft not launched, no Fugue) gives just `failed`.
 - Exit codes are the same as without `--json`: 0, 1, 2 for bad arguments (nothing is printed to stdout then), 130 cancelled. SIGINT or SIGTERM cancels.
 
 ## How it works
 
-`ACTIONS` (src/fugue_photocraft/actions.py) is a table from an action name to what it needs and its `fugue canvas act` id; only `fill` (`generative-fill`) is in it so far. A job is a state machine (`job.py`): idle, handing out, generating, handing back, done, failed, cancelled; the JSON `state` lines are its transitions. `previews.py` turns Fugue's "preview frame" lines into the progress lines: it finds the run among `fugue runs list`, reads `fugue runs events <run>` for the frame's file and the sampler's progress, and copies the file. The crop (`crop.py`) is the selection grown by 256 px, the largest context Fugue itself uses, so Fugue sees the same area it would in the whole picture and the fill is the same.
+`ACTIONS` (src/fugue_photocraft/actions.py) is the table above: one row per action, with what it needs, its inputs and the `fugue canvas act` arguments they become. A new action is a new row. What a result becomes in PhotoCraft is one handler per `result` kind (`results.py`: `layer`, `grow`, `document`). A job is a state machine (`job.py`): idle, handing out, generating, handing back, done, failed, cancelled; the JSON `state` lines are its transitions. `previews.py` turns Fugue's "preview frame" lines into the progress lines: it finds the run among `fugue runs list`, reads `fugue runs events <run>` for the frame's file and the sampler's progress, and copies the file. The crop (`crop.py`) is the selection grown by 256 px, the largest context Fugue itself uses, so Fugue sees the same area it would in the whole picture and the fill is the same.
 
 ## Develop
 

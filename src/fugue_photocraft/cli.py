@@ -21,7 +21,7 @@ from . import fugue as fugue_module
 from . import session as session_module
 from . import status as status_module
 from .actions import ACTIONS, Action, Params
-from .control import ControlClient, ControlError
+from .control import ControlError
 from .fugue import Fugue, FugueError
 from .job import Job, State
 from .photocraft import PhotoCraft
@@ -136,7 +136,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     params = Params(prompt=args.prompt, seed=args.seed, inputs=dict(getattr(args, "input", [])))
     events = JsonLines() if args.json else None
     try:
-        started = session_module.load(environ)
+        started = session_module.find(environ)
         fugue = Fugue(fugue_module.locate(environ))
     except (session_module.NotLaunched, FugueError) as error:
         return _failed_before_the_job(error, events)
@@ -168,18 +168,23 @@ def _run(
     environ: Mapping[str, str],
     events: Callable[[Mapping[str, Any]], None] | None,
 ) -> Job:
-    with ControlClient.connect_with_token_file(started.port, started.token_path) as client:
+    with session_module.connect(started) as client:
+        hand = session_module.hand_over(started, client, environ)
         setup = Setup(
-            pc=PhotoCraft(client),
+            pc=PhotoCraft(client, hand.subdir),
             fugue=fugue,
-            exchange=started.exchange_path,
+            exchange=hand.out,
+            back=hand.back,
             results=session_module.results_dir(environ),
             say=say,
         )
         if events:
             setup.on_state = lambda state: _state_event(state, events)
-            setup.previews = Previews(fugue, started.exchange_path, events)
-        return run_job(action, params, setup)
+            setup.previews = Previews(fugue, hand.back, events)
+        try:
+            return run_job(action, params, setup)
+        finally:
+            hand.tidy()
 
 
 def _state_event(state: State, events: Callable[[Mapping[str, Any]], None]) -> None:

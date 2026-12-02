@@ -44,8 +44,9 @@ class DocState:
 
 
 class PhotoCraft:
-    def __init__(self, client: ControlClient) -> None:
+    def __init__(self, client: ControlClient, subdir: str = "") -> None:
         self.client = client
+        self.subdir = subdir  # a folder under PhotoCraft's roots that the hand-over files are in, with its slash
         self._scratch: list[str] = []
 
     # --- reading
@@ -89,8 +90,8 @@ class PhotoCraft:
     def hand_out(self, box: Box, whole: Box, picture: str, mask: str | None, tag: str) -> None:
         """Save the picture and, when the selection bounds the work, its mask, both cut to `box`, under the write root.
 
-        The picture is a merged copy, so the person's layers are never touched. The copy carries the
-        selection; it is saved as a channel, the copy is cropped (a crop drops a plain selection but keeps
+        The picture is a merged copy, so the person's layers are never touched. The selection is saved
+        into the copy as a channel, the copy is cropped (a crop drops a plain selection but keeps
         channels), and the channel becomes a picture of its own. The active document is the person's again after.
         """
         origin = self.active()
@@ -98,17 +99,21 @@ class PhotoCraft:
         copy = f"fugue-photocraft {tag} picture"
         mask_doc = f"fugue-photocraft {tag} mask"
         self._scratch += [copy, mask_doc]
-        self.client.execute("image.duplicate", {"name": copy, "mergedOnly": True})  # the copy is now active
+        made = self.client.execute("image.duplicate", {"name": copy, "mergedOnly": True})  # the copy is now active
         if mask:
-            self.client.execute("select.saveSelection", {"name": SELECTION_CHANNEL})
+            # PhotoCraft 0.24's copy starts without the selection, so the person's document saves it into the copy
+            # (as a channel, which a copy keeps), and only then is the copy the one worked on. 0.23 does the same.
+            self._activate(origin.index)
+            self.client.execute("select.saveSelection", {"name": SELECTION_CHANNEL, "document": int(made["document"])})
+            self._activate(int(made["document"]))
         if box != whole:
             self.client.execute("image.crop", {"x": box.x, "y": box.y, "width": box.width, "height": box.height})
-        self.client.call("app.save", {"path": picture})
+        self.client.call("app.save", {"path": self.subdir + picture})
         if mask:
             self.client.execute(
                 "channel.duplicate", {"channel": SELECTION_CHANNEL, "document": "new", "name": mask_doc}
             )
-            self.client.call("app.save", {"path": mask})
+            self.client.call("app.save", {"path": self.subdir + mask})
         self.close_scratch()
         self._activate(origin.index)
 
@@ -116,7 +121,7 @@ class PhotoCraft:
 
     def open_result(self, result: str) -> int:
         """Open Fugue's result as a document of its own (closed again by `close_scratch`) and return its index."""
-        opened = self.client.call("app.open", {"path": result})
+        opened = self.client.call("app.open", {"path": self.subdir + result})
         name = str(opened["name"])
         self._scratch.append(name)
         index = self._index_of(name)

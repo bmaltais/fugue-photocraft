@@ -28,11 +28,16 @@ from .results import RESULTS, Back
 class Setup:
     pc: PhotoCraft
     fugue: Fugue
-    exchange: Path  # PhotoCraft's automation root; Fugue is given absolute paths into it
+    exchange: Path  # where PhotoCraft saves (its write root); Fugue is given absolute paths into it
     results: Path  # where a result is kept when it cannot be pasted
     say: Callable[[str], None] = lambda text: None
     on_state: Callable[[State], None] | None = None  # told of each state the job enters
     previews: Previews | None = None  # turns Fugue's preview frames into files and progress, when someone reads them
+    back: Path | None = None  # where Fugue's result goes and PhotoCraft opens it (its read root); default: exchange
+
+    @property
+    def result_dir(self) -> Path:
+        return self.back or self.exchange
 
 
 def run_job(action: Action, params: Params, setup: Setup) -> Job:
@@ -88,7 +93,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             keep_active = kind.opens_document
         except DocumentMoved as moved:
             guard_hit = True
-            kept = _keep(setup.exchange / result, setup.results, f"{tag}.{kind.extension}")
+            kept = _keep(setup.result_dir / result, setup.results, f"{tag}.{kind.extension}")
             job.saved_to = str(kept)
             raise Refused(f"{moved} Nothing was pasted. Fugue's result is kept in {kept}.") from None
         job.timed("back", began)
@@ -101,7 +106,8 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         _tidy(
             setup,
             None if guard_hit or keep_active else start,
-            [picture, mask, result, *(setup.previews.names if setup.previews else [])],
+            [picture, mask],
+            [result, *(setup.previews.names if setup.previews else [])],
         )
     return job
 
@@ -109,7 +115,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
 def _generate(
     action: Action, params: Params, setup: Setup, job: Job, tag: str, picture: str, mask: str | None, result: str
 ) -> None:
-    fugue, root = setup.fugue, setup.exchange
+    fugue, root, back = setup.fugue, setup.exchange, setup.result_dir
     setup.say("Fugue is working")
     imported = fugue.run(["canvas", "import", str(root / picture), "--name", f"PhotoCraft {tag}"])
     canvas = imported["canvas"]
@@ -125,7 +131,7 @@ def _generate(
             act += ["--selection", str(root / mask)]
         reply = fugue.run([*act, "--wait"], on_line=watch.on_line if watch else None)
         made = [str(each) for each in reply.get("canvases") or []]  # an action that makes a canvas of its own
-        fugue.run(["canvas", "export", made[0] if made else canvas, str(root / result)])
+        fugue.run(["canvas", "export", made[0] if made else canvas, str(back / result)])
     finally:
         if watch:
             watch.stop()
@@ -150,11 +156,13 @@ def _keep(source: Path, folder: Path, name: str) -> Path:
     return target
 
 
-def _tidy(setup: Setup, start: DocState | None, files: list[str]) -> None:
+def _tidy(setup: Setup, start: DocState | None, sent: list[str], received: list[str]) -> None:
     """Close what the job opened in PhotoCraft and delete what it wrote to the exchange folder."""
     try:
         setup.pc.restore(start)
     except ControlError as error:
         setup.say(f"Could not tidy PhotoCraft: {error}")
-    for name in files:
-        (setup.exchange / name).unlink(missing_ok=True)
+    for folder, names in ((setup.exchange, sent), (setup.result_dir, received)):
+        for name in names:
+            if name:
+                (folder / name).unlink(missing_ok=True)

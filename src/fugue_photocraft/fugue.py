@@ -1,0 +1,141 @@
+"""Fugue through its command line: `fugue canvas import`, `canvas act`, `canvas export`, all with --json."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping
+from typing import Any
+
+KILL_AFTER = 30.0  # seconds after a cancel before Fugue is made to stop
+
+
+class FugueError(Exception):
+    """Fugue said no, or could not be started. The message is Fugue's, as far as it gave one."""
+
+
+class Cancelled(Exception):
+    """The person cancelled; Fugue was stopped."""
+
+
+def locate(environ: Mapping[str, str] | None = None) -> str:
+    """`FUGUE_BIN`, else `fugue` on PATH."""
+    environ = os.environ if environ is None else environ
+    wanted = environ.get("FUGUE_BIN")
+    if wanted:
+        found = shutil.which(wanted)
+        if not found:
+            raise FugueError(f"FUGUE_BIN is set to {wanted}, which is not an executable file.")
+        return found
+    found = shutil.which("fugue", path=environ.get("PATH"))
+    if not found:
+        raise FugueError("Fugue is not installed: no `fugue` on PATH. Install it, or set FUGUE_BIN to its path.")
+    return found
+
+
+def words(reply: dict[str, Any]) -> str:
+    """The text of a failed `--json` reply: each error's message, with its hint."""
+    parts = []
+    for error in reply.get("errors") or []:
+        text = str(error.get("message", "")).strip()
+        if error.get("hint"):
+            text += f" ({str(error['hint']).strip()})"
+        if text:
+            parts.append(text)
+    return " ".join(parts)
+
+
+class Fugue:
+    def __init__(self, binary: str, *, echo: Callable[[str], None] | None = None) -> None:
+        self.binary = binary
+        self._echo = echo or (lambda line: print(line, file=sys.stderr, flush=True))
+        self._process: subprocess.Popen[str] | None = None
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        """Ctrl+C for Fugue: its run is cancelled. Safe to call from a signal handler."""
+        self._cancelled.set()
+        process = self._process
+        if process is not None and process.poll() is None:
+            process.send_signal(signal.SIGINT)
+
+    def raise_if_cancelled(self) -> None:
+        if self.cancelled:
+            raise Cancelled
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
+    def run(self, args: list[str]) -> dict[str, Any]:
+        """Run `fugue <args> --json` and return its `data`. Raise Cancelled or FugueError."""
+        if self.cancelled:
+            raise Cancelled
+        command = [self.binary, *args, "--json"]
+        try:
+            # Its own session, so a Ctrl+C in the terminal reaches Fugue only through cancel().
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as error:
+            raise FugueError(f"Fugue could not be started ({error.strerror or error}).") from error
+        self._process = process
+        tail: list[str] = []
+        out: list[str] = []
+        readers = [
+            threading.Thread(target=self._read_progress, args=(process, tail), daemon=True),
+            threading.Thread(target=lambda: out.append(process.stdout.read()), daemon=True),  # type: ignore[union-attr]
+        ]
+        for reader in readers:
+            reader.start()
+        cancel_seen: float | None = None
+        try:
+            while True:
+                try:
+                    process.wait(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self.cancelled and cancel_seen is None:
+                        cancel_seen = time.monotonic()
+                    if cancel_seen is not None and time.monotonic() - cancel_seen > KILL_AFTER:
+                        process.kill()
+        finally:
+            self._process = None
+            for reader in readers:
+                reader.join(timeout=2)
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
+        if self.cancelled:
+            raise Cancelled
+        return self._data("".join(out), process.returncode, tail)
+
+    def _read_progress(self, process: subprocess.Popen[str], tail: list[str]) -> None:
+        assert process.stderr is not None
+        for line in process.stderr:
+            line = line.rstrip()
+            if line:
+                tail.append(line)
+                del tail[:-5]
+                self._echo(line)
+
+    @staticmethod
+    def _data(out: str, code: int, tail: list[str]) -> dict[str, Any]:
+        try:
+            reply = json.loads(out)
+        except ValueError:
+            reply = None
+        if isinstance(reply, dict) and reply.get("ok") and code == 0:
+            return reply.get("data") or {}
+        said = words(reply) if isinstance(reply, dict) else ""
+        raise FugueError(said or (tail[-1] if tail else f"Fugue stopped with exit code {code}."))

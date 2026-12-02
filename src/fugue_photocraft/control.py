@@ -1,0 +1,111 @@
+"""A client for PhotoCraft's control channel: newline-delimited JSON over a loopback TCP socket.
+
+The first frame authenticates with the token. The protocol is described in PhotoCraft's docs
+(control-protocol.md); the connection handling follows OpenFill (Apache-2.0, see NOTICE).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import socket
+from pathlib import Path
+from typing import Any
+
+# PhotoCraft's major.minor series this companion was written and tested against, with the version tried.
+# A new series is added here once its calls have been checked, not before.
+SUPPORTED_VERSIONS: dict[str, str] = {"0.23": "0.23.1"}
+
+
+class ControlError(Exception):
+    """PhotoCraft refused a call, or could not be reached. The message is for the person."""
+
+
+class UnsupportedVersion(ControlError):
+    pass
+
+
+def series(version: str) -> str:
+    match = re.match(r"(\d+)\.(\d+)", version)
+    return f"{match.group(1)}.{match.group(2)}" if match else version
+
+
+def check_version(version: str) -> None:
+    if series(version) not in SUPPORTED_VERSIONS:
+        known = ", ".join(f"{s}.x" for s in SUPPORTED_VERSIONS)
+        raise UnsupportedVersion(
+            f"PhotoCraft {version} is not supported by this companion. It supports PhotoCraft {known}."
+        )
+
+
+class ControlClient:
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self._file = sock.makefile("rwb")
+        self._next_id = 0
+        self.version = ""
+
+    @classmethod
+    def connect(cls, port: int, token: str, *, timeout: float = 120.0, host: str = "127.0.0.1") -> ControlClient:
+        """Open the channel, authenticate, and refuse a PhotoCraft version this companion does not know."""
+        try:
+            sock = socket.create_connection((host, port), timeout=timeout)
+        except OSError as error:
+            raise ControlError(
+                f"PhotoCraft does not answer on port {port} ({error.strerror or error}). "
+                "Start it again with `fugue-photocraft launch`."
+            ) from error
+        client = cls(sock)
+        try:
+            reply = client._exchange({"id": "auth", "method": "auth", "params": {"token": token}})
+            if not reply.get("ok"):
+                raise ControlError(f"PhotoCraft refused the control token: {reply.get('error', 'no reason given')}")
+            client.version = str(client.call("ui.inspect")["updates"]["currentVersion"])
+            check_version(client.version)
+        except BaseException:
+            client.close()
+            raise
+        return client
+
+    @classmethod
+    def connect_with_token_file(cls, port: int, token_file: Path, **kwargs: Any) -> ControlClient:
+        try:
+            token = token_file.read_text().strip()
+        except OSError as error:
+            raise ControlError(f"The control token file {token_file} cannot be read ({error.strerror}).") from error
+        return cls.connect(port, token, **kwargs)
+
+    def _exchange(self, message: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self._file.write((json.dumps(message) + "\n").encode())
+            self._file.flush()
+            line = self._file.readline()
+        except OSError as error:
+            raise ControlError(f"The connection to PhotoCraft broke ({error}).") from error
+        if not line:
+            raise ControlError("PhotoCraft closed the connection.")
+        return json.loads(line)
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        """Call a control method and return its result. A refusal is a ControlError with PhotoCraft's words."""
+        self._next_id += 1
+        reply = self._exchange({"id": self._next_id, "method": method, "params": params or {}})
+        if not reply.get("ok"):
+            raise ControlError(f"PhotoCraft refused {method}: {reply.get('error', 'no reason given')}")
+        return reply.get("result")
+
+    def execute(self, command: str, params: dict[str, Any] | None = None) -> Any:
+        """Run an engine command (`engine.execute`)."""
+        return self.call("engine.execute", {"command": command, "params": params or {}})
+
+    def close(self) -> None:
+        try:
+            self._file.close()
+        finally:
+            self._sock.close()
+
+    def __enter__(self) -> ControlClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()

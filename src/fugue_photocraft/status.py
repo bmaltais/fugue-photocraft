@@ -13,8 +13,15 @@ ANSWER_WITHIN = 3.0  # seconds: a PhotoCraft busy longer than this is reported a
 
 
 def probe(environ: Mapping[str, str], timeout: float | None = None) -> dict[str, Any]:
-    """What a panel needs to show. Never raises: every way PhotoCraft can be unusable is a `reason`."""
-    report: dict[str, Any] = {"connected": False, "version": None, "document": None, "selection": None, "reason": None}
+    """What a panel needs to show. Never raises: each way PhotoCraft is unusable is a `reason` and a `code`."""
+    report: dict[str, Any] = {
+        "connected": False,
+        "version": None,
+        "document": None,
+        "selection": None,
+        "reason": None,
+        "code": None,
+    }
     try:
         started = session_module.load(environ)
         with ControlClient.connect_with_token_file(
@@ -26,6 +33,7 @@ def probe(environ: Mapping[str, str], timeout: float | None = None) -> dict[str,
             except CallRefused as refused:
                 no_document = "no document" in str(refused).lower()
                 report["reason"] = "No document is open in PhotoCraft." if no_document else str(refused)
+                report["code"] = "no_document" if no_document else "refused"
                 return report
             report["document"] = {"name": str(info["name"]), "width": int(info["width"]), "height": int(info["height"])}
             bounds = info.get("selectionBounds") if info.get("hasSelection") else None
@@ -34,12 +42,15 @@ def probe(environ: Mapping[str, str], timeout: float | None = None) -> dict[str,
                 report["selection"] = {"x": box.x, "y": box.y, "width": box.width, "height": box.height}
             else:
                 report["reason"] = "There is no selection. Select an area in PhotoCraft first."
+                report["code"] = "no_selection"
     except UnsupportedVersion as error:
-        report.update(version=error.version or None, reason=str(error))
+        report.update(version=error.version or None, reason=str(error), code="unsupported_version")
     except session_module.NotLaunched as error:
-        report["reason"] = str(error)
+        report.update(reason=str(error), code="not_launched")
     except ControlError as error:
-        report.update(connected=False, version=None, document=None, selection=None, reason=_in_words(error))
+        report.update(
+            connected=False, version=None, document=None, selection=None, reason=_in_words(error), code="not_answering"
+        )
     except (KeyError, TypeError, ValueError):
         report.update(
             connected=False,
@@ -47,6 +58,7 @@ def probe(environ: Mapping[str, str], timeout: float | None = None) -> dict[str,
             document=None,
             selection=None,
             reason="PhotoCraft answered in a way this companion does not understand.",
+            code="refused",
         )
     return report
 

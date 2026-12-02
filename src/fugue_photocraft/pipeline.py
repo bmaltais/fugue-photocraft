@@ -87,11 +87,15 @@ def _generate(
     setup.say("Fugue is working")
     imported = fugue.run(["canvas", "import", str(root / picture), "--name", f"PhotoCraft {tag}"])
     canvas = imported["canvas"]
-    act = ["canvas", "act", canvas, action.fugue_action, *action.fugue_args(params)]
-    if action.needs_selection:
-        act += ["--selection", str(root / mask)]
-    fugue.run([*act, "--wait"])
-    fugue.run(["canvas", "export", canvas, str(root / result)])
+    try:
+        act = ["canvas", "act", canvas, action.fugue_action, *action.fugue_args(params)]
+        if action.needs_selection:
+            act += ["--selection", str(root / mask)]
+        fugue.run([*act, "--wait"])
+        fugue.run(["canvas", "export", canvas, str(root / result)])
+    finally:
+        # The canvas was only the way to Fugue: no fill leaves one in the person's list.
+        fugue.remove_canvas(canvas)
 
 
 def _check_untouched(pc: PhotoCraft, start: DocState) -> None:

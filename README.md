@@ -26,7 +26,7 @@ uv run fugue-photocraft fill --prompt "a tall potted fern" [--seed 7]
 - Fugue's own errors (a missing model, no helper) are shown in Fugue's words.
 - Exit codes: 0 done, 1 failed or refused, 2 bad arguments, 130 cancelled.
 
-Only the active document's picture area around the selection crosses over, so a 12 MP picture costs about 3 s over Fugue's own run. Each fill also leaves one canvas in Fugue's own canvas store (Fugue has no command to remove one yet).
+Only the active document's picture area around the selection crosses over, so a 12 MP picture costs about 3 s over Fugue's own run. Each fill makes one canvas in Fugue's own canvas store and removes it again with `fugue canvas rm` when the fill ends, however it ends. A Fugue older than that command keeps them (the companion says so once on stderr), and they can be deleted from Fugue's window.
 
 ## How it works
 

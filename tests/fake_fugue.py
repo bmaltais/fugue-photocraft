@@ -42,6 +42,10 @@ elif sub == "act":
         (home / "started").write_text("yes")
         time.sleep(30)
     reply({{"canvas": "canvas-1", "status": "ok", "layers": [{{"name": "Fill 1", "visible": True}}]}})
+elif sub == "rm":
+    if (home / "rm_mode").exists() and (home / "rm_mode").read_text().strip() == "old":
+        fail("usage", "Unknown command: canvas rm")
+    reply({{"canvas": args[2]}})
 elif sub == "export":
     Path(args[3]).write_bytes(b"psd")
     reply({{"path": args[3]}})
@@ -50,7 +54,9 @@ fail("usage", "unexpected " + " ".join(args))
 
 
 def make(home: Path) -> Path:
-    """Write the fake into `home` and return its path. `home/mode` picks ok, model_missing or slow."""
+    """Write the fake into `home` and return its path. `home/mode` picks ok, model_missing or slow.
+
+    `home/rm_mode` = old makes `canvas rm` a usage error, as an older Fugue does."""
     home.mkdir(parents=True, exist_ok=True)
     path = home / "fugue"
     path.write_text(SCRIPT.format(python=sys.executable, home=str(home)))

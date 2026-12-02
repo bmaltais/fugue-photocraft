@@ -720,3 +720,14 @@ def test_select_in_words_for_a_person(env, world, capsys):
     world.server.psd_size = (1024, 1024)
     assert main(["run", "select", "--prompt", "the pot"]) == 0
     assert capsys.readouterr().out.startswith("Done: the selection is now what Fugue found. Undo once")
+
+
+def test_a_single_runs_how_many_finished_is_not_part_of_the_reason(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world)
+    (env["fg_home"] / "act_error").write_text(
+        json.dumps(["setup_missing", "The pack has no Python environment. (0 of 1 run(s) finished.)", "Run uv sync."])
+    )
+    code, events = run(capsys, "select", "--prompt", "the pot")
+    assert code == 1
+    assert events[-1]["reason"] == "The pack has no Python environment. (Run uv sync.) Your selection is as it was."

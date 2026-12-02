@@ -27,7 +27,7 @@ class FugueError(Exception):
 
 
 # Fugue ends a failed `canvas act` with how many of its runs finished: noise for a single run.
-RUNS_FINISHED = re.compile(r"\s*\(\d+ of \d+ run\(s\) finished\.\)$")
+ONE_RUN_FINISHED = re.compile(r"\s*\(\d+ of 1 run\(s\) finished\.\)")
 
 
 class Cancelled(Exception):
@@ -53,11 +53,9 @@ def words(reply: dict[str, Any]) -> str:
     """The text of a failed `--json` reply: each error's message, with its hint."""
     parts = []
     for error in reply.get("errors") or []:
-        text = str(error.get("message", "")).strip()
-        if error.get("code") == "selection_nothing":
-            # "Nothing matched “a giraffe”. Try fewer words." says it all: the hint is the engine's (no box to segment).
-            text = RUNS_FINISHED.sub("", text)
-        elif error.get("hint"):
+        text = ONE_RUN_FINISHED.sub("", str(error.get("message", ""))).strip()
+        # "Nothing matched “a giraffe”. Try fewer words." says it all: its hint is the engine's (no box to segment).
+        if error.get("hint") and error.get("code") != "selection_nothing":
             text += f" ({str(error['hint']).strip()})"
         if text:
             parts.append(text)

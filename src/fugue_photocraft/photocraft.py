@@ -46,9 +46,11 @@ class PhotoCraft:
 
     # --- reading
 
-    def documents(self) -> tuple[int, list[dict[str, Any]]]:
+    def documents(self) -> tuple[int | None, list[dict[str, Any]]]:
+        """The active document's index (None when nothing is open) and every open document."""
         session = self.client.call("ui.inspect")["session"]
-        return int(session["active"]), list(session["documents"])
+        active = session["active"]
+        return (None if active is None else int(active)), list(session["documents"])
 
     def inspect(self, index: int) -> DocState:
         info = self.client.execute("document.inspect", {"document": index})
@@ -68,7 +70,7 @@ class PhotoCraft:
 
     def active(self) -> DocState | None:
         index, documents = self.documents()
-        return self.inspect(index) if documents else None
+        return self.inspect(index) if index is not None and documents else None
 
     def _index_of(self, name: str) -> int | None:
         _, documents = self.documents()

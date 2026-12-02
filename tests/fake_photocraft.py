@@ -120,7 +120,7 @@ class FakePhotoCraft:
             return {
                 "updates": {"currentVersion": self.version},
                 "session": {
-                    "active": self.active,
+                    "active": self.active if self.docs else None,
                     "documents": [
                         {"index": i, "name": d["name"], "path": d["path"], "revision": d["revision"]}
                         for i, d in enumerate(self.docs)

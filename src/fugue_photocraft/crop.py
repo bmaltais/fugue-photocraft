@@ -1,19 +1,20 @@
 """Which part of the picture crosses over to Fugue.
 
-Fugue's Canvas Region node redraws the selection's bounds grown by a padding (64 px in the bundled
-actions), cut to the picture. It reads nothing outside that box, so the companion hands over the same box,
-grown by a larger margin: Fugue then finds the very same box in the crop as it would in the whole picture,
-and the fill is the same. `padded_box` is Fugue's own arithmetic (`paddedBox` in crop_stitch_ops.cpp).
+Fugue's `canvas act` redraws the selection's bounds grown by a padding and reads nothing outside that box. The
+padding is the selection's longer side halved, held between 64 and 256 px (Remove asks for at least 128;
+`canvas_router.h`, RouteTuning), and `paddedBox` cuts it to the picture. The companion hands over the same box
+grown by the largest padding Fugue uses: Fugue then finds the very same box in the crop as in the whole picture,
+so the fill is the same. `padded_box` is Fugue's own arithmetic (`paddedBox` in crop_stitch_ops.cpp).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Room around the selection, in pixels. Fugue pads by 64, or by feather + 16 when that is more; this holds
-# both up to a feather of 112. A larger padding set by hand in a Fugue template would make the crop too small
-# to be the same as the whole picture, so keep this at least twice the bundled padding.
-CONTEXT_MARGIN = 128
+# Room around the selection, in pixels: Fugue's largest padding (RouteTuning.maxPadding). A smaller margin
+# measurably changes the fill: at 128 px a 200 x 330 selection (Fugue pads it by 165) filled differently in the crop.
+# A feather raises Fugue's padding to feather + 16, so this holds up to a feather of 240.
+CONTEXT_MARGIN = 256
 
 
 @dataclass(frozen=True)

@@ -16,12 +16,12 @@ def open_nook(world, selection=(520, 240, 200, 330), size=1024):
 
 def test_a_fill_pastes_one_layer_at_the_crops_offset_in_one_step(world):
     open_nook(world)
-    world.server.psd_size = (456, 586)
+    world.server.psd_size = (712, 842)
     job = run_job(FILL, PROMPT, world.setup)
     assert job.state is State.DONE, job.reason
     pastes = world.server.called("engine.execute:layer.copyToDocument")
     assert len(pastes) == 1
-    assert pastes[0]["document"] == 0 and pastes[0]["offset"] == [392, 112]  # the crop's origin in the picture
+    assert pastes[0]["document"] == 0 and pastes[0]["offset"] == [264, 0]  # the crop's origin in the picture
     nook = world.server.docs[0]
     assert nook["history"] == ["Open", "Copy layer"]  # one new history step: one undo
     assert nook["layers"][0]["name"] == "Fill 1" and nook["layers"][0]["hasMask"]
@@ -31,7 +31,7 @@ def test_the_hand_over_is_the_crop_and_its_mask_not_the_whole_picture(world):
     open_nook(world)
     run_job(FILL, PROMPT, world.setup)
     (crop,) = world.server.called("engine.execute:image.crop")
-    assert crop == {"x": 392, "y": 112, "width": 456, "height": 586}
+    assert crop == {"x": 264, "y": 0, "width": 712, "height": 842}
     assert len(world.server.called("engine.execute:select.saveSelection")) == 1
 
 
@@ -113,7 +113,7 @@ class SwitchingFugue(Fugue):
 
 def test_guard_another_document_active_means_nothing_is_pasted(world):
     open_nook(world)
-    world.server.psd_size = (456, 586)
+    world.server.psd_size = (712, 842)
 
     def switch():
         world.server.add_document("holiday.jpg", 300, 300)
@@ -171,14 +171,14 @@ def test_a_job_cancelled_before_it_starts_runs_nothing(world):
 
 def test_the_job_reports_how_long_each_part_took(world):
     open_nook(world)
-    world.server.psd_size = (456, 586)
+    world.server.psd_size = (712, 842)
     job = run_job(FILL, PROMPT, world.setup)
     assert set(job.timings) == {"out", "fugue", "back"}
 
 
 def test_a_second_job_starts_clean(world):
     open_nook(world)
-    world.server.psd_size = (456, 586)
+    world.server.psd_size = (712, 842)
     run_job(FILL, PROMPT, world.setup)
     world.server.docs[0]["selection"] = [520, 240, 200, 330]
     job = run_job(FILL, Params(prompt="a cat", seed=1), world.setup)

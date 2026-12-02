@@ -13,12 +13,18 @@ import json
 import re
 import secrets
 import socket
+import time
 from pathlib import Path
 from typing import Any
 
 # PhotoCraft's major.minor series this companion was written and tested against, with the version tried.
 # A new series is added here once its calls have been checked, not before.
 SUPPORTED_VERSIONS: dict[str, str] = {"0.23": "0.23.1", "0.24": "0.24.0-rc.2"}
+
+# PhotoCraft 0.24 closes a control connection that has been quiet for 30 s (measured on 0.24.0-rc.2), and a job
+# leaves it quiet while Fugue works. A call after this long a silence opens a fresh connection first, as
+# PhotoCraft's own bridge does. Nothing is resent: the reconnect happens before the call is written.
+IDLE_RECONNECT = 20.0
 
 
 class ControlError(Exception):
@@ -63,6 +69,8 @@ class ControlClient:
         self._sock = sock
         self._file = sock.makefile("rwb")
         self._next_id = 0
+        self._token = ""
+        self._last = time.monotonic()
         self.version = ""
 
     @classmethod
@@ -74,6 +82,7 @@ class ControlClient:
             raise NotReachable(f"PhotoCraft does not answer on port {port} ({error.strerror or error}).") from error
         client = cls(sock)
         try:
+            client._token = token
             client._authenticate(token)
             client.version = str(client.call("ui.inspect")["updates"]["currentVersion"])
             check_version(client.version)
@@ -118,6 +127,7 @@ class ControlClient:
             line = self._file.readline()
         except OSError as error:
             raise ControlError(f"The connection to PhotoCraft broke ({error}).") from error
+        self._last = time.monotonic()
         if not line:
             raise ControlError("PhotoCraft closed the connection.")
         try:
@@ -130,6 +140,8 @@ class ControlClient:
 
     def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
         """Call a control method and return its result. A refusal is a ControlError with PhotoCraft's words."""
+        if time.monotonic() - self._last > IDLE_RECONNECT:
+            self._reconnect()
         self._next_id += 1
         reply = self._exchange({"id": self._next_id, "method": method, "params": params or {}})
         if not reply.get("ok"):
@@ -140,9 +152,25 @@ class ControlClient:
         """Run an engine command (`engine.execute`)."""
         return self.call("engine.execute", {"command": command, "params": params or {}})
 
+    def _reconnect(self) -> None:
+        """A fresh, authenticated connection to the same PhotoCraft, in place of one it may have closed."""
+        host, port = self._sock.getpeername()[:2]
+        timeout = self._sock.gettimeout()
+        self.close()
+        try:
+            self._sock = socket.create_connection((host, port), timeout=timeout)
+        except OSError as error:
+            raise NotReachable(f"PhotoCraft does not answer on port {port} ({error.strerror or error}).") from error
+        self._file = self._sock.makefile("rwb")
+        self._authenticate(self._token)
+
     def close(self) -> None:
+        """Close quietly: a connection PhotoCraft already dropped must not hide the error that ended the work (a
+        failed write leaves bytes that closing would try to flush)."""
         try:
             self._file.close()
+        except OSError:
+            pass
         finally:
             self._sock.close()
 

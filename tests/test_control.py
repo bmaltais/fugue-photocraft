@@ -1,6 +1,10 @@
+import socket
+import time
+
 import pytest
 from fake_photocraft import TOKEN, FakePhotoCraft
 
+from fugue_photocraft import control
 from fugue_photocraft.control import (
     SUPPORTED_VERSIONS,
     ControlClient,
@@ -73,3 +77,28 @@ def test_a_token_file_is_read(server, tmp_path):
         assert client.version == "0.23.1"
     with pytest.raises(ControlError, match="cannot be read"):
         ControlClient.connect_with_token_file(server.port, tmp_path / "missing", timeout=5)
+
+
+def test_a_call_after_a_long_silence_reconnects_first(server, monkeypatch):
+    server.idle_close = 0.3
+    monkeypatch.setattr(control, "IDLE_RECONNECT", 0.1)
+    with ControlClient.connect(server.port, TOKEN, timeout=5) as client:
+        time.sleep(0.5)  # PhotoCraft has closed the quiet connection meanwhile
+        assert client.call("ui.inspect")["updates"]["currentVersion"] == "0.23.1"
+    assert server.connections == 2
+
+
+def test_without_the_reconnect_a_closed_connection_is_a_plain_error(server, monkeypatch):
+    server.idle_close = 0.3
+    monkeypatch.setattr(control, "IDLE_RECONNECT", 60.0)
+    with ControlClient.connect(server.port, TOKEN, timeout=5) as client:
+        time.sleep(0.5)
+        with pytest.raises(ControlError, match=r"closed the connection|broke"):
+            client.call("ui.inspect")
+
+
+def test_closing_a_dropped_connection_with_unsent_bytes_is_quiet(server):
+    client = ControlClient.connect(server.port, TOKEN, timeout=5)
+    client._file.write(b"unsent")
+    client._sock.shutdown(socket.SHUT_RDWR)
+    client.close()  # flushing onto the dead socket fails; that must not replace the error that ended the work

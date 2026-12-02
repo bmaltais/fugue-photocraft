@@ -7,11 +7,11 @@ from pathlib import Path
 import fake_fugue
 import pytest
 from conftest import attach
+from inprocess_fugue import FakeFugue
 
 from fugue_photocraft import session
 from fugue_photocraft.actions import ACTIONS, Params
 from fugue_photocraft.cli import main
-from fugue_photocraft.fugue import Fugue
 from fugue_photocraft.job import State
 from fugue_photocraft.photocraft import in_variation_order, without_variation_suffix
 from fugue_photocraft.pipeline import run_job
@@ -44,10 +44,10 @@ def fill(world, count=3, seed=7):
     return job
 
 
-class DuringExport(Fugue):
+class DuringExport(FakeFugue):
     """A Fugue during whose exports the person does something in PhotoCraft."""
 
-    def __init__(self, inner: Fugue, during):
+    def __init__(self, inner: FakeFugue, during):
         super().__init__(inner.binary, echo=lambda line: None)
         self.during = during
 
@@ -73,6 +73,7 @@ def visible(world):
 # --- landing
 
 
+@pytest.mark.real_fugue
 def test_three_variations_land_as_one_group_in_one_step(world):
     doc = open_nook(world)
     job = fill(world)
@@ -507,6 +508,7 @@ def test_fill_in_words_tells_how_to_choose(env, world, capsys):
     assert code == 0 and "3 variations in one group" in out and "pick " in out and "discard " in out
 
 
+@pytest.mark.real_fugue
 def test_pick_keep_and_discard_from_the_command_line(env, world, capsys):
     attach(env, world.server)
     doc = open_nook(world)

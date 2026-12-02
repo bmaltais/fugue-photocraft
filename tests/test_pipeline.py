@@ -1,6 +1,8 @@
 import threading
 import time
 
+import pytest
+
 from fugue_photocraft.actions import ACTIONS, Params
 from fugue_photocraft.fugue import Fugue
 from fugue_photocraft.job import State
@@ -157,6 +159,7 @@ def test_guard_a_changed_history_means_nothing_is_pasted(world):
     assert len(list(world.results.iterdir())) == 1
 
 
+@pytest.mark.real_fugue
 def test_ctrl_c_cancels_fugue_and_leaves_the_document_as_it_was(world):
     open_nook(world)
     (world.fugue_home / "mode").write_text("slow")

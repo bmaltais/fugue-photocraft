@@ -29,3 +29,4 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -W error"
+markers = ["real_fugue: runs the fake `fugue` as a process, not in process (signals, streamed stderr, the subprocess path)"]

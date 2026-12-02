@@ -124,7 +124,9 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             guard_hit = True
             kept = _keep(setup.result_dir / result, setup.results, f"{tag}.{kind.extension}")
             job.saved_to = str(kept)
-            raise Refused(f"{moved} Nothing was pasted. Fugue's result is kept in {kept}.") from None
+            # A selection is loaded, not pasted: say what stayed as it was in that job's own words.
+            nothing = "Your selection is as it was." if kind.selects else "Nothing was pasted."
+            raise Refused(f"{moved} {nothing} Fugue's result is kept in {kept}.") from None
         job.timed("back", began)
         job.send(Event.HANDED_BACK)
     except Cancelled:

@@ -223,3 +223,28 @@ def test_only_a_single_runs_count_is_dropped_from_fugues_words():
     # Variations: how many finished is news, and it stays.
     assert words(reply("Out of memory. (1 of 3 run(s) finished.)")) == "Out of memory. (1 of 3 run(s) finished.)"
     assert words(reply("Out of memory. (0 of 12 run(s) finished.)")) == "Out of memory. (0 of 12 run(s) finished.)"
+
+
+class SwitchingOnActFugue(SwitchingFugue):
+    """A Fugue during whose run the person does something in PhotoCraft (a select exports nothing)."""
+
+    def run(self, args, **kwargs):
+        data = Fugue.run(self, args, **kwargs)
+        if args[1] == "act":
+            self.during()
+        return data
+
+
+def test_guard_on_a_select_says_the_selection_is_as_it_was(world):
+    open_nook(world)
+    world.server.psd_size = (1024, 1024)
+
+    def switch():
+        world.server.add_document("holiday.jpg", 300, 300)
+
+    world.setup.fugue = SwitchingOnActFugue(world.setup.fugue, switch)
+    job = run_job(ACTIONS["select"], Params(prompt="the left flower pot"), world.setup)
+    assert job.state is State.FAILED
+    assert "active document is now holiday.jpg" in job.reason and "Your selection is as it was." in job.reason
+    assert "pasted" not in job.reason
+    assert world.server.called("engine.execute:select.loadSelection") == []

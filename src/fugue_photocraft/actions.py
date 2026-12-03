@@ -15,6 +15,7 @@ from .crop import CONTEXT_MARGIN
 
 REQUIRED, OPTIONAL, NONE = "required", "optional", "none"
 MAX_TITLE = 40  # characters of the prompt in the name of a document it makes
+MAX_MODEL_NAME = 255  # characters of a model file's name (a path under a model folder)
 
 
 @dataclass(frozen=True)
@@ -60,11 +61,17 @@ class Input:
     as_word: bool = (
         False  # Fugue's choice is a word with a capital ("landscape" is `Landscape`), as the task bar words it
     )
+    # The name of a model file instead of a choice: Fugue, not this table, knows which models fit the action (it lists
+    # them in its panel, with their sizes and what is on this computer), and `canvas act` refuses a name it has not. The
+    # default, "", is the action's own model and sends nothing, so a Fugue without the input is untouched.
+    model: bool = False
 
     def as_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "choices": list(self.choices), "default": self.default}
         if self.bounds:
             out["range"] = {"min": self.bounds[0], "max": self.bounds[1]}
+        if self.model:
+            out["model"] = True
         if self.advanced:
             out["advanced"] = True
         if self.when:
@@ -83,6 +90,10 @@ class Input:
 
     def problem_with(self, value: str, values: Mapping[str, str]) -> str | None:
         """Why `value` is not one this input takes, in words, or None."""
+        if self.model:
+            if len(value) > MAX_MODEL_NAME or not value.isprintable():
+                return f"Model must be the name of a model file, not {value[:MAX_MODEL_NAME]!r}."
+            return None  # whether Fugue has a model of that name is its to say, in its words, with the names it has
         if self.bounds:
             low, high = self.bounds
             if value.isascii() and value.isdigit() and low <= int(value) <= high:
@@ -102,6 +113,8 @@ class Input:
             return []  # the choice that makes it meaningful is not made: Fugue is not told
         if self.silent and value == self.silent:
             return []
+        if self.model and value == self.default:
+            return []  # the action's own model: Fugue is not told
         if self.bounds and int(value) == int(self.default):
             return []  # the default changes nothing: Fugue is not told
         said = f"{int(value) / self.per:g}" if self.bounds and self.per > 1 else value.removesuffix(self.strip)
@@ -224,6 +237,11 @@ REPAINT_MARGIN = Input(
 # 100 is the full redraw that Fill always made, and the default sends nothing.
 STRENGTH = Input("strength", (), "100", ("--set", "strength={}"), bounds=(10, 100), advanced=True, per=100)
 
+# The model of the action's diffusion model input (`--set model=NAME` of `fugue canvas act`): a file name from the ones
+# Fugue lists for the action. Only the actions whose Fugue template has a `model` input and whose work is the same with
+# another file of the model's family (Fill, Remove, Expand, Create); Remove too, now that it is Klein alone.
+MODEL = Input("model", (), "", ("--set", "model={}"), advanced=True, model=True)
+
 ACTIONS: dict[str, Action] = {
     action.name: action
     for action in (
@@ -234,12 +252,18 @@ ACTIONS: dict[str, Action] = {
             prompt=OPTIONAL,  # empty: Fugue fills the area from its surroundings (OpenFill's empty prompt)
             seed=True,
             result="layer",
-            inputs=(STRENGTH, REPAINT_MARGIN),
+            inputs=(STRENGTH, REPAINT_MARGIN, MODEL),
             count_max=4,
             group="Generative Fill",
         ),
         Action(
-            "remove", "remove", selection=REQUIRED, prompt=NONE, seed=True, result="layer", inputs=(REPAINT_MARGIN,)
+            "remove",
+            "remove",
+            selection=REQUIRED,
+            prompt=NONE,
+            seed=True,
+            result="layer",
+            inputs=(REPAINT_MARGIN, MODEL),
         ),
         Action(
             "expand",
@@ -268,6 +292,7 @@ ACTIONS: dict[str, Action] = {
                     "side", ("left", "right", "top", "bottom"), "right", ("--expand", "{}"), when=("ratio", ("none",))
                 ),
                 Input("amount", ("25%", "50%"), "25%", ("--percent", "{}"), strip="%", when=("ratio", ("none",))),
+                MODEL,
             ),
         ),
         Action(
@@ -341,6 +366,7 @@ ACTIONS: dict[str, Action] = {
                     fugue_actions={"image": "create", "layer": "create-layer"},
                     results={"image": "document", "layer": "layer"},
                 ),
+                MODEL,
             ),
             document_name="{prompt}",
             margin=0,  # the layer is the selection's box: no context is handed over

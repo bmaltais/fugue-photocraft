@@ -23,6 +23,8 @@ def row(**kwargs):
 
 MARGIN = {"name": "repaint_margin", "choices": [], "default": "0", "range": {"min": 0, "max": 50}, "advanced": True}
 STRENGTH = {"name": "strength", "choices": [], "default": "100", "range": {"min": 10, "max": 100}, "advanced": True}
+# A model file's name, listed by Fugue (not by the companion): "" is the action's own model.
+MODEL = {"name": "model", "choices": [], "default": "", "model": True, "advanced": True}
 
 CONTRACT = [
     row(
@@ -31,9 +33,9 @@ CONTRACT = [
         selection="required",
         prompt="optional",
         count={"max": 4},
-        inputs=[STRENGTH, MARGIN],
+        inputs=[STRENGTH, MARGIN, MODEL],
     ),
-    row(name="remove", fugue_action="remove", selection="required", prompt="none", inputs=[MARGIN]),
+    row(name="remove", fugue_action="remove", selection="required", prompt="none", inputs=[MARGIN, MODEL]),
     row(
         name="expand",
         fugue_action="expand",
@@ -60,6 +62,7 @@ CONTRACT = [
                 "default": "25%",
                 "only_when": {"input": "ratio", "choices": ["none"]},
             },
+            MODEL,
         ],
     ),
     row(
@@ -123,6 +126,7 @@ CONTRACT = [
                 "fugue_actions": {"image": "create", "layer": "create-layer"},
                 "results": {"image": "document", "layer": "layer"},
             },
+            MODEL,
         ],
     ),
 ]
@@ -586,11 +590,12 @@ def test_an_unknown_input_is_refused_and_says_what_there_is(env, world, capsys):
     code, events = run(capsys, "expand", "--input", "width=3")
     assert (
         code == 1
-        and events[-1]["reason"] == 'Expand has no input "width". Its inputs are ratio, orientation, side, amount.'
+        and events[-1]["reason"]
+        == 'Expand has no input "width". Its inputs are ratio, orientation, side, amount, model.'
     )
     world.server.docs[0]["selection"] = SELECTION
     code, events = run(capsys, "remove", "--input", "x=1")
-    assert code == 1 and events[-1]["reason"] == 'Remove has no input "x". Its inputs are repaint_margin.'
+    assert code == 1 and events[-1]["reason"] == 'Remove has no input "x". Its inputs are repaint_margin, model.'
 
 
 def test_a_repaint_margin_reaches_fugue_as_its_input_and_the_default_is_not_sent(env, world, capsys):
@@ -864,3 +869,32 @@ def test_a_single_runs_how_many_finished_is_not_part_of_the_reason(env, world, c
     code, events = run(capsys, "select", "--prompt", "the pot")
     assert code == 1
     assert events[-1]["reason"] == "The pack has no Python environment. (Run uv sync.) Your selection is as it was."
+
+
+def test_a_chosen_model_reaches_fugue_as_its_input_and_the_default_is_not_sent(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    for argv in (
+        ("fill", "--prompt", "a fern", "--input", "model=flux-2-klein-4b-Q8_0.gguf"),
+        ("fill", "--prompt", "a fern", "--input", "model="),
+        ("fill", "--prompt", "a fern", "--input", "repaint_margin=9", "--input", "model=sub/odd name.gguf"),
+    ):
+        assert run(capsys, *argv)[0] == 0
+    acts = [call for call in calls_of(env) if call[:2] == ["canvas", "act"]]
+    sets = [[call[i + 1] for i, word in enumerate(call) if word == "--set"] for call in acts]
+    assert sets == [["model=flux-2-klein-4b-Q8_0.gguf"], [], ["repaint_margin=9", "model=sub/odd name.gguf"]]
+
+
+def test_a_model_is_named_by_a_file_and_whether_fugue_has_it_is_for_fugue_to_say(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    code, events = run(capsys, "fill", "--prompt", "a fern", "--input", "model=" + "x" * 300)
+    assert code == 1 and events[-1]["reason"].startswith("Model must be the name of a model file")
+    code, events = run(capsys, "fill", "--prompt", "a fern", "--input", "model=bad\nname")
+    assert code == 1 and events[-1]["reason"].startswith("Model must be the name of a model file")
+    assert calls_of(env) == []
+
+
+def test_the_actions_that_run_a_diffusion_model_offer_one():
+    with_model = sorted(name for name, action in ACTIONS.items() if any(item.model for item in action.inputs))
+    assert with_model == ["create", "expand", "fill", "remove"]

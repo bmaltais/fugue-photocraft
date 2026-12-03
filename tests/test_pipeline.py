@@ -94,10 +94,15 @@ def test_no_selection_is_refused_before_anything_changes(world):
     assert world.server.docs[0]["history"] == ["Open"]
 
 
-def test_a_prompt_is_needed(world):
+def test_a_prompt_is_needed_where_the_action_needs_one(world):
     open_nook(world)
-    job = run_job(FILL, Params(prompt="  "), world.setup)
+    job = run_job(ACTIONS["create"], Params(prompt="  "), world.setup)
     assert job.state is State.FAILED and "--prompt" in job.reason
+
+
+def test_fill_needs_no_prompt(world):
+    open_nook(world)
+    assert run_job(FILL, Params(prompt="  "), world.setup).state is State.DONE
 
 
 def test_no_open_document_is_a_plain_failure(world):

@@ -111,10 +111,11 @@ def test_fill_with_no_selection_exits_with_one_and_says_why(env, world, capsys):
     assert "There is no selection" in capsys.readouterr().err
 
 
-def test_fill_needs_a_prompt(env, capsys):
-    with pytest.raises(SystemExit) as caught:
-        main(["fill"])
-    assert caught.value.code == 2
+def test_fill_takes_no_prompt_and_still_needs_a_launched_photocraft(env, capsys):
+    assert (
+        main(["fill"]) == 1
+    )  # a prompt is optional (Fugue fills from the surroundings): the first thing missing is PhotoCraft
+    assert "not started" in capsys.readouterr().err
 
 
 def test_fill_without_fugue_says_so(env, world, monkeypatch, capsys):

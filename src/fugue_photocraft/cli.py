@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--input", action="append", default=[], type=name_value, metavar="NAME=VALUE", help="an input of the action"
     )
     fill = commands.add_parser("fill", help="fill the active document's selection from a prompt (`run fill`)")
-    fill.add_argument("--prompt", required=True, help="what to draw in the selection")
+    fill.add_argument("--prompt", help="what to draw in the selection; left out, Fugue fills it from what is around it")
     fill.add_argument("--seed", type=int, help="the random seed (default: Fugue picks one)")
     fill.add_argument("--count", type=int, default=1, help=COUNT_HELP)
     pick = commands.add_parser(

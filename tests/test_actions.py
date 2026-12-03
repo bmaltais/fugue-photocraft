@@ -22,17 +22,24 @@ def row(**kwargs):
 
 
 MARGIN = {"name": "repaint_margin", "choices": [], "default": "0", "range": {"min": 0, "max": 50}, "advanced": True}
+STRENGTH = {"name": "strength", "choices": [], "default": "100", "range": {"min": 10, "max": 100}, "advanced": True}
+REMOVE_METHOD = {
+    "name": "method",
+    "choices": ["klein", "lama"],
+    "default": "klein",
+    "fugue_actions": {"klein": "remove", "lama": "remove-lama"},
+}
 
 CONTRACT = [
     row(
         name="fill",
         fugue_action="generative-fill",
         selection="required",
-        prompt="required",
+        prompt="optional",
         count={"max": 4},
-        inputs=[MARGIN],
+        inputs=[STRENGTH, MARGIN],
     ),
-    row(name="remove", fugue_action="remove", selection="required", prompt="none", inputs=[MARGIN]),
+    row(name="remove", fugue_action="remove", selection="required", prompt="none", inputs=[REMOVE_METHOD, MARGIN]),
     row(
         name="expand",
         fugue_action="expand",
@@ -589,7 +596,7 @@ def test_an_unknown_input_is_refused_and_says_what_there_is(env, world, capsys):
     )
     world.server.docs[0]["selection"] = SELECTION
     code, events = run(capsys, "remove", "--input", "x=1")
-    assert code == 1 and events[-1]["reason"] == 'Remove has no input "x". Its inputs are repaint_margin.'
+    assert code == 1 and events[-1]["reason"] == 'Remove has no input "x". Its inputs are method, repaint_margin.'
 
 
 def test_a_repaint_margin_reaches_fugue_as_its_input_and_the_default_is_not_sent(env, world, capsys):
@@ -620,8 +627,74 @@ def test_a_repaint_margin_is_a_whole_number_from_0_to_50(env, world, capsys):
 def test_a_missing_required_prompt_is_refused(env, world, capsys):
     attach(env, world.server)
     open_nook(world, SELECTION)
-    code, events = run(capsys, "fill")
+    code, events = run(capsys, "create")
     assert code == 1 and "--prompt" in events[-1]["reason"] and calls_of(env) == []
+
+
+# --- Remove's method, Fill without words and its strength
+
+
+def test_remove_runs_klein_unless_lama_is_chosen(env, world, capsys):
+    assert ACTIONS["remove"].action_for(Params()) == "remove"
+    assert ACTIONS["remove"].action_for(Params(inputs={"method": "klein"})) == "remove"
+    assert ACTIONS["remove"].action_for(Params(inputs={"method": "lama"})) == "remove-lama"
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    for argv in (("remove",), ("remove", "--input", "method=lama", "--input", "repaint_margin=7")):
+        assert run(capsys, *argv)[0] == 0
+    acts = [call for call in calls_of(env) if call[:2] == ["canvas", "act"]]
+    assert [call[3] for call in acts] == ["remove", "remove-lama"]
+    assert (
+        "method=lama" not in acts[1] and "repaint_margin=7" in acts[1]
+    )  # the method picks the action; Fugue has no such input
+
+
+def test_a_remove_method_that_is_not_offered_is_refused_in_words(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    code, events = run(capsys, "remove", "--input", "method=mat")
+    assert code == 1 and events[-1]["reason"] == 'Method must be one of klein, lama, not "mat".' and calls_of(env) == []
+
+
+def test_fill_with_no_prompt_is_accepted_and_sends_none_so_fugue_fills_from_the_surroundings(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    for argv in (("fill",), ("fill", "--prompt", "   ")):
+        code, events = run(capsys, *argv)
+        assert code == 0 and events[-1]["event"] == "done"
+    acts = [call for call in calls_of(env) if call[:2] == ["canvas", "act"]]
+    assert len(acts) == 2 and all("--prompt" not in call for call in acts)
+    assert ACTIONS["fill"].problems(Params(), True) is None
+
+
+def test_fill_still_sends_a_prompt_that_is_given(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    assert run(capsys, "fill", "--prompt", "a fern")[0] == 0
+    assert acted(env)[acted(env).index("--prompt") + 1] == "a fern"
+
+
+def test_strength_reaches_fugue_as_a_number_from_0_1_to_1_and_the_default_is_not_sent(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    for value in ("50", "100", "10", "75"):
+        assert run(capsys, "fill", "--prompt", "a fern", "--input", f"strength={value}")[0] == 0
+    acts = [call for call in calls_of(env) if call[:2] == ["canvas", "act"]]
+    sets = [call[call.index("--set") + 1] if "--set" in call else None for call in acts]
+    assert sets == ["strength=0.5", None, "strength=0.1", "strength=0.75"]
+
+
+def test_strength_and_the_margin_go_together_and_a_strength_is_a_whole_number_from_10_to_100(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    assert run(capsys, "fill", "--input", "strength=60", "--input", "repaint_margin=20")[0] == 0
+    args = acted(env)
+    assert [args[i + 1] for i, word in enumerate(args) if word == "--set"] == ["strength=0.6", "repaint_margin=20"]
+    before = len(calls_of(env))
+    for value in ("9", "101", "0.5", "x", ""):
+        code, events = run(capsys, "fill", "--input", f"strength={value}")
+        assert code == 1 and events[-1]["reason"] == f'Strength must be a whole number from 10 to 100, not "{value}".'
+    assert len(calls_of(env)) == before
 
 
 def test_an_unknown_action_or_a_malformed_input_is_a_usage_error_with_nothing_on_stdout(capsys):
@@ -665,6 +738,28 @@ def test_run_fill_and_fill_are_the_same_job(env, world, capsys):
     fill_events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [e["event"] for e in run_events] == [e["event"] for e in fill_events]
     assert run_events[-1]["layer"] == fill_events[-1]["layer"] == "Fill 1"
+
+
+def test_remove_with_lama_says_plainly_when_the_pack_is_missing_or_not_allowed_to_run(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    words = {
+        "pack_missing": (
+            "Remove with LaMa needs the Remove Object pack, which is not installed here. Install it first.",
+            "`fugue pack add /x/y` installs it.",
+        ),
+        "pack_untrusted": (
+            "Remove with LaMa uses a pack that is installed but not allowed to run."
+            " Allow it in Settings > Packs, then run it again.",
+            None,
+        ),
+    }
+    for code_name, (message, hint) in words.items():
+        (env["fg_home"] / "act_error").write_text(json.dumps([code_name, message, *([hint] if hint else [])]))
+        code, events = run(capsys, "remove", "--input", "method=lama")
+        assert code == 1 and events[-1]["event"] == "failed"
+        assert events[-1]["reason"] == message + (f" ({hint})" if hint else "")
+    assert [call[3] for call in calls_of(env) if call[:2] == ["canvas", "act"]] == ["remove-lama"] * 2
 
 
 def test_without_json_each_result_says_what_happened(env, world, capsys):

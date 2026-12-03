@@ -64,6 +64,7 @@ class Job:
     action: str
     state: State = State.IDLE
     reason: str | None = None  # why it failed, or was cancelled
+    code: str | None = None  # Fugue's code when it said no (`provider_unreachable`, `budget_exceeded`, ...)
     saved_to: str | None = None  # where a result was kept when it could not be pasted
     layer: str | None = None  # the name of the layer pasted into the document
     document: str | None = None  # the name of the document made

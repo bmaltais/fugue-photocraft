@@ -212,6 +212,7 @@ def test_a_failed_fill_ends_with_failed_and_the_reason(env, world, capsys):
         "event": "failed",
         "reason": "The model flux-2-klein is not on this machine. (Run fugue model get generative-fill)",
         "saved_to": None,
+        "code": "model_missing",
     }
     assert [e["event"] for e in events].count("failed") == 1
 
@@ -244,7 +245,7 @@ def test_the_failed_line_carries_where_a_kept_result_is():
     lines = []
     job = Job(id="a", action="fill", state=State.FAILED, reason="edited meanwhile", saved_to="/x/result.psd")
     assert report_json(job, lines.append) == 1
-    assert lines == [{"event": "failed", "reason": "edited meanwhile", "saved_to": "/x/result.psd"}]
+    assert lines == [{"event": "failed", "reason": "edited meanwhile", "saved_to": "/x/result.psd", "code": None}]
 
 
 @pytest.mark.real_fugue
@@ -328,3 +329,29 @@ def test_without_json_nothing_is_asked_of_fugue_but_the_fill(env, world, capsys)
         ["canvas", "export"],
         ["canvas", "rm"],
     ]
+
+
+def test_where_it_runs_goes_to_fugue_as_given_and_nothing_is_sent_without_it(env, world, capsys):
+    attach(env, world.server)
+    world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])
+    assert fill(capsys)[0] == 0
+    world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])
+    code, _ = fill(capsys, "--on", "gx10", "--over-budget", "RunPod", "--fetch-missing")
+    assert code == 0
+    acts = [call for call in fake_fugue.calls(env["fg_home"]) if call[:2] == ["canvas", "act"]]
+    assert "--on" not in acts[0] and "--fetch-missing" not in acts[0] and "--over-budget" not in acts[0]
+    at = acts[1].index("--on")
+    assert acts[1][at : at + 5] == ["--on", "gx10", "--over-budget", "RunPod", "--fetch-missing"]
+
+
+def test_a_host_that_does_not_answer_is_fugues_words_and_its_code(env, world, capsys):
+    attach(env, world.server)
+    world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])
+    (env["fg_home"] / "act_error").write_text(
+        json.dumps(["provider_unreachable", "gx10 is not answering, and this workflow runs on it."])
+    )
+    code, events = fill(capsys, "--on", "gx10")
+    assert code == 1
+    assert events[-1]["event"] == "failed" and events[-1]["code"] == "provider_unreachable"
+    assert events[-1]["reason"].startswith("gx10 is not answering, and this workflow runs on it.")
+    assert world.server.names() == ["nook.jpg"]  # nothing pasted, nothing opened

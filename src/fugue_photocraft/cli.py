@@ -21,7 +21,7 @@ from typing import Any
 from . import fugue as fugue_module
 from . import session as session_module
 from . import status as status_module
-from .actions import ACTIONS, Action, Params
+from .actions import ACTIONS, Action, Params, Placement
 from .control import ControlError
 from .fugue import Fugue, FugueError
 from .job import Job, State
@@ -85,10 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--input", action="append", default=[], type=name_value, metavar="NAME=VALUE", help="an input of the action"
     )
+    add_placement(run)
     fill = commands.add_parser("fill", help="fill the active document's selection from a prompt (`run fill`)")
     fill.add_argument("--prompt", help="what to draw in the selection; left out, Fugue fills it from what is around it")
     fill.add_argument("--seed", type=int, help="the random seed (default: Fugue picks one)")
     fill.add_argument("--count", type=int, default=1, help=COUNT_HELP)
+    add_placement(fill)
     pick = commands.add_parser(
         "pick",
         help="show one variation of a job and hide the others",
@@ -116,6 +118,29 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (launch, status, actions, run, fill, pick, keep, discard):
         command.add_argument("--json", action="store_true", help="print JSON for a program to read, not text")
     return parser
+
+
+def add_placement(command: argparse.ArgumentParser) -> None:
+    """Where Fugue runs it, and the yes to what that asks: Fugue's own flags, `fugue canvas act --help`."""
+    command.add_argument("--on", help="where it runs: `local`, `auto`, or the name of a paired host or RunPod instance")
+    command.add_argument("--provider", help="run it on this cloud service (it must be able to run the whole action)")
+    command.add_argument(
+        "--allow-remote",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="send pictures to this service, this run only",
+    )
+    command.add_argument(
+        "--over-budget",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="go past this service's budget, this run only",
+    )
+    command.add_argument(
+        "--fetch-missing", action="store_true", help="a host that lacks the models gets them from their sources first"
+    )
 
 
 def split_passthrough(argv: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -167,7 +192,17 @@ def cmd_actions(args: argparse.Namespace) -> int:
 def cmd_run(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     action = ACTIONS[getattr(args, "action", "fill")]
     params = Params(
-        prompt=args.prompt, seed=args.seed, inputs=dict(getattr(args, "input", [])), count=getattr(args, "count", 1)
+        prompt=args.prompt,
+        seed=args.seed,
+        inputs=dict(getattr(args, "input", [])),
+        count=getattr(args, "count", 1),
+        placement=Placement(
+            on=args.on,
+            provider=args.provider,
+            allow_remote=tuple(args.allow_remote),
+            over_budget=tuple(args.over_budget),
+            fetch_missing=args.fetch_missing,
+        ),
     )
     events = JsonLines() if args.json else None
     try:
@@ -272,7 +307,7 @@ def report_json(job: Job, events: Callable[[Mapping[str, Any]], None]) -> int:
     if job.state is State.CANCELLED:
         events({"event": "cancelled"})
         return EXIT_CANCELLED
-    events({"event": "failed", "reason": job.reason, "saved_to": job.saved_to})
+    events({"event": "failed", "reason": job.reason, "saved_to": job.saved_to, "code": job.code})
     return EXIT_FAILED
 
 

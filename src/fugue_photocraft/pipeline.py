@@ -134,6 +134,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
     except (Refused, ControlError, FugueError) as error:
         # A select job that Fugue could not finish (nothing matched) changed nothing: the selection is as it was.
         job.send(Event.FAIL, f"{error} {kind.unchanged}".strip() if isinstance(error, FugueError) else str(error))
+        job.code = error.code if isinstance(error, FugueError) else None
     finally:
         _tidy(
             setup,

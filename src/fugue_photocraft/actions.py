@@ -19,6 +19,36 @@ MAX_MODEL_NAME = 255  # characters of a model file's name (a path under a model 
 
 
 @dataclass(frozen=True)
+class Placement:
+    """Where Fugue runs the action, and the person's yes to what that asks: `fugue canvas act`'s own flags, as given.
+
+    Fugue decides what a place can do (a host that does not answer, a pod that is not up, a missing model, a budget):
+    the companion only carries the choice, so there is one placement rule and it is Fugue's. Nothing here means
+    Fugue's own placement (Automatic).
+    """
+
+    on: str | None = None  # --on: `local`, `auto` or the name of a paired host or RunPod instance
+    provider: str | None = None  # --provider: a cloud service that can run the whole action
+    allow_remote: tuple[str, ...] = ()  # --allow-remote: send pictures to these services, this run only
+    over_budget: tuple[str, ...] = ()  # --over-budget: go past these services' monthly budget, this run only
+    fetch_missing: bool = False  # --fetch-missing: a host that lacks the models gets them first, from their sources
+
+    def fugue_args(self) -> list[str]:
+        args: list[str] = []
+        if self.on:
+            args += ["--on", self.on]
+        if self.provider:
+            args += ["--provider", self.provider]
+        for name in self.allow_remote:
+            args += ["--allow-remote", name]
+        for name in self.over_budget:
+            args += ["--over-budget", name]
+        if self.fetch_missing:
+            args.append("--fetch-missing")
+        return args
+
+
+@dataclass(frozen=True)
 class Params:
     """What the person gave on the command line."""
 
@@ -26,6 +56,7 @@ class Params:
     seed: int | None = None
     inputs: Mapping[str, str] | None = None  # `--input name=value`, by name
     count: int = 1  # how many variations to make
+    placement: Placement = Placement()  # where it runs
 
 
 @dataclass(frozen=True)
@@ -218,7 +249,7 @@ class Action:
             args += item.fugue_args(values[item.name], values)
         if self.on_layer:
             args += ["--layer", self.base_name]
-        return args
+        return args + params.placement.fugue_args()
 
     def title(self, name: str, params: Params) -> str:
         """The name of a `document` result: {name} (the picture's), {prompt} (its first words), every input."""

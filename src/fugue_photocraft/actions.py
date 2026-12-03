@@ -48,6 +48,8 @@ class Input:
     # Only a value other than the default reaches Fugue, so a Fugue without the input is untouched at the default.
     bounds: tuple[int, int] | None = None
     advanced: bool = False  # for a program: shown apart from the everyday inputs (the panel's Advanced fold)
+    # A number input whose Fugue argument is the number over `per` (Strength: 10 to 100 percent is `strength=0.1` to 1).
+    per: int = 1
     # Only meaningful while another input has one of these values: (that input's name, its values). Outside them the
     # input is not sent to Fugue and a program shows no row for it (Expand's side and amount are for one side, its
     # orientation for a shape that has two ways round).
@@ -102,7 +104,7 @@ class Input:
             return []
         if self.bounds and int(value) == int(self.default):
             return []  # the default changes nothing: Fugue is not told
-        said = value.removesuffix(self.strip)
+        said = f"{int(value) / self.per:g}" if self.bounds and self.per > 1 else value.removesuffix(self.strip)
         return [part.format(said.capitalize() if self.as_word else said) for part in self.fugue]
 
 
@@ -218,6 +220,10 @@ REPAINT_MARGIN = Input(
     "repaint_margin", (), "0", ("--set", "repaint_margin={}"), bounds=(0, 50), advanced=True
 )  # percent of the selection's larger side the mask grows by; the input of the Generative fill and Remove actions
 
+# Percent: how far the area is redrawn. It is Fugue's Generative fill strength, the sampler's noise level (0.1 to 1);
+# 100 is the full redraw that Fill always made, and the default sends nothing.
+STRENGTH = Input("strength", (), "100", ("--set", "strength={}"), bounds=(10, 100), advanced=True, per=100)
+
 ACTIONS: dict[str, Action] = {
     action.name: action
     for action in (
@@ -225,10 +231,10 @@ ACTIONS: dict[str, Action] = {
             "fill",
             "generative-fill",
             selection=REQUIRED,
-            prompt=REQUIRED,
+            prompt=OPTIONAL,  # empty: Fugue fills the area from its surroundings (OpenFill's empty prompt)
             seed=True,
             result="layer",
-            inputs=(REPAINT_MARGIN,),
+            inputs=(STRENGTH, REPAINT_MARGIN),
             count_max=4,
             group="Generative Fill",
         ),

@@ -36,11 +36,11 @@ Both routes authenticate by challenge: the control token is never sent, and the 
 
 ## Actions
 
-`fugue-photocraft actions` lists them; `fugue-photocraft run ACTION [--prompt TEXT] [--seed N] [--input NAME=VALUE]...` runs one on the active document. `fill --prompt TEXT` is a name for `run fill --prompt TEXT`.
+`fugue-photocraft actions` lists them; `fugue-photocraft run ACTION [--prompt TEXT] [--seed N] [--input NAME=VALUE]...` runs one on the active document. `fill [--prompt TEXT]` is a name for `run fill [--prompt TEXT]`.
 
 | Action | Selection | Prompt | Inputs (default first) | What comes back |
 | --- | --- | --- | --- | --- |
-| `fill` | required | required | `repaint_margin` 0 to 50 | one masked layer; `--count 2` to `4`: that many, in one group |
+| `fill` | required | optional | `strength` 10 to 100; `repaint_margin` 0 to 50 | one masked layer; `--count 2` to `4`: that many, in one group |
 | `remove` | required | no | `repaint_margin` 0 to 50 | one masked layer, the selection filled from its surroundings |
 | `expand` | ignored | optional | `ratio` none, original, 1:1, 5:4, 4:3, 3:2, 16:9; `orientation` landscape, portrait (for 5:4 to 16:9); `side` right, left, top, bottom and `amount` 25%, 50% (for `ratio` none) | the picture grows on one side, or to the shape on both sides, held in the middle; the new area and its seam are one new layer (a big jump is rounds of Fugue's, one pair of layers each) |
 | `upscale` | ignored | no | `method` fast, best; `scale` 2x, 4x (fast) or 2x, 3x (best) | a new document, "NAME (upscaled 2x)"; the original is untouched |
@@ -50,6 +50,7 @@ Both routes authenticate by challenge: the control token is never sent, and the 
 | `create` | optional (a layer only) | required | `size` square, landscape, portrait; `result_as` image, layer | `image`: a new document named by the prompt's first words, the original untouched; `layer`: one layer in the selection's box (the whole picture without a selection), with the selection's shape as its mask; `--count 2` to `4`: that many new documents ("... (1 of 2)"), or one group of layers |
 
 - `--count N` (`fill` and `create`, 1 to 4, default 1) makes N variations in one job: see [Variations](#variations). `actions --json` says which rows take it: such a row has `"count": {"max": 4}`, the others have no `count` key. A count the row does not take is refused in words.
+- **Fill with no prompt** (OpenFill's empty prompt) fills the selection from what is around it: `fill` with no `--prompt`, or only blanks, sends none and Fugue's Generative fill answers with its fallback instruction (the one Remove uses). `--input strength=N` (`fill`, a whole number 10 to 100, default 100) is Fugue's Generative fill strength over 100, the sampler's noise level (0.1 to 1; OpenFill's GIMP slider): 100 is the full redraw Fill always made and sends nothing, below it more of what is under the selection stays (`--set strength=0.7` of `fugue canvas act`). Another value is refused in words.
 - `--input repaint_margin=N` (`fill` and `remove`, a whole number 0 to 50, default 0) is Fugue's Repaint margin: how far the mask grows round the selection, in percent of its larger side (OpenFill's `grow_percent`; needs Fugue's Canvas Region 1.5.0). It is `--set repaint_margin=N` of `fugue canvas act`, and 0 sends nothing, so an older Fugue is unaffected. Another value is refused in words.
 - A selection that an action ignores is left alone. A prompt or a seed given to an action that takes none is ignored.
 - **One undo.** Fill, Remove and Cutout add one history step. Expand is also one step: the canvas resize and the layer paste share a `coalesce` key, which PhotoCraft joins into one step, and if PhotoCraft ever kept them as two, the companion undoes both and fails rather than leave two steps. One undo restores the size, the layers and the selection. Upscale changes nothing in the original.

@@ -239,23 +239,7 @@ ACTIONS: dict[str, Action] = {
             group="Generative Fill",
         ),
         Action(
-            "remove",
-            "remove",
-            selection=REQUIRED,
-            prompt=NONE,
-            seed=True,
-            result="layer",
-            inputs=(
-                # Klein (the edit model alone, the default), or LaMa (fills first, then Klein polishes: hard removals).
-                Input(
-                    "method",
-                    ("klein", "lama"),
-                    "klein",
-                    (),
-                    fugue_actions={"klein": "remove", "lama": "remove-lama"},
-                ),
-                REPAINT_MARGIN,
-            ),
+            "remove", "remove", selection=REQUIRED, prompt=NONE, seed=True, result="layer", inputs=(REPAINT_MARGIN,)
         ),
         Action(
             "expand",

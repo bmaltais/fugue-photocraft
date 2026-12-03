@@ -336,12 +336,13 @@ def test_where_it_runs_goes_to_fugue_as_given_and_nothing_is_sent_without_it(env
     world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])
     assert fill(capsys)[0] == 0
     world.server.add_document("nook.jpg", 1024, 1024, [520, 240, 200, 330])
-    code, _ = fill(capsys, "--on", "gx10", "--over-budget", "RunPod", "--fetch-missing")
+    code, _ = fill(capsys, "--on", "gx10", "--over-budget", "RunPod", "--fetch-missing", "--use-host-files")
     assert code == 0
     acts = [call for call in fake_fugue.calls(env["fg_home"]) if call[:2] == ["canvas", "act"]]
     assert "--on" not in acts[0] and "--fetch-missing" not in acts[0] and "--over-budget" not in acts[0]
+    assert "--use-host-files" not in acts[0]
     at = acts[1].index("--on")
-    assert acts[1][at : at + 5] == ["--on", "gx10", "--over-budget", "RunPod", "--fetch-missing"]
+    assert acts[1][at : at + 6] == ["--on", "gx10", "--over-budget", "RunPod", "--fetch-missing", "--use-host-files"]
 
 
 def test_a_host_that_does_not_answer_is_fugues_words_and_its_code(env, world, capsys):

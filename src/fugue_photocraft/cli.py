@@ -141,6 +141,11 @@ def add_placement(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--fetch-missing", action="store_true", help="a host that lacks the models gets them from their sources first"
     )
+    command.add_argument(
+        "--use-host-files",
+        action="store_true",
+        help="a host uses its own file of a model's name and another size, this run only",
+    )
 
 
 def split_passthrough(argv: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -202,6 +207,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             allow_remote=tuple(args.allow_remote),
             over_budget=tuple(args.over_budget),
             fetch_missing=args.fetch_missing,
+            use_host_files=args.use_host_files,
         ),
     )
     events = JsonLines() if args.json else None

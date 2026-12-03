@@ -32,6 +32,7 @@ class Placement:
     allow_remote: tuple[str, ...] = ()  # --allow-remote: send pictures to these services, this run only
     over_budget: tuple[str, ...] = ()  # --over-budget: go past these services' monthly budget, this run only
     fetch_missing: bool = False  # --fetch-missing: a host that lacks the models gets them first, from their sources
+    use_host_files: bool = False  # --use-host-files: a host's own file of the same name, this run only
 
     def fugue_args(self) -> list[str]:
         args: list[str] = []
@@ -45,6 +46,8 @@ class Placement:
             args += ["--over-budget", name]
         if self.fetch_missing:
             args.append("--fetch-missing")
+        if self.use_host_files:
+            args.append("--use-host-files")
         return args
 
 

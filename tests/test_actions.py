@@ -905,11 +905,16 @@ def test_where_it_runs_is_passed_to_fugue_as_given_and_nothing_else():
     plain = fill.fugue_args(Params(prompt="a fern"))
     assert plain == ["--prompt", "a fern"]  # no place chosen: Fugue's own placement, nothing sent
     placed = Placement(
-        on="gx10", provider="fal.ai", allow_remote=("fal.ai",), over_budget=("fal.ai", "RunPod"), fetch_missing=True
+        on="gx10",
+        provider="fal.ai",
+        allow_remote=("fal.ai",),
+        over_budget=("fal.ai", "RunPod"),
+        fetch_missing=True,
+        use_host_files=True,
     )
     assert fill.fugue_args(Params(prompt="a fern", placement=placed)) == [
         "--prompt", "a fern", "--on", "gx10", "--provider", "fal.ai", "--allow-remote", "fal.ai",
-        "--over-budget", "fal.ai", "--over-budget", "RunPod", "--fetch-missing",
+        "--over-budget", "fal.ai", "--over-budget", "RunPod", "--fetch-missing", "--use-host-files",
     ]  # fmt: skip
     assert Placement().fugue_args() == [] and Placement(on="local").fugue_args() == ["--on", "local"]
     for name in ACTIONS:  # every action takes a place, whatever else it takes

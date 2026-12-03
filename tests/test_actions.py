@@ -6,7 +6,7 @@ import fake_fugue
 import pytest
 from conftest import attach
 
-from fugue_photocraft.actions import ACTIONS, Params
+from fugue_photocraft.actions import ACTIONS, Params, Placement
 from fugue_photocraft.cli import main
 from fugue_photocraft.job import State
 from fugue_photocraft.photocraft import DocState
@@ -898,3 +898,19 @@ def test_a_model_is_named_by_a_file_and_whether_fugue_has_it_is_for_fugue_to_say
 def test_the_actions_that_run_a_diffusion_model_offer_one():
     with_model = sorted(name for name, action in ACTIONS.items() if any(item.model for item in action.inputs))
     assert with_model == ["create", "expand", "fill", "remove"]
+
+
+def test_where_it_runs_is_passed_to_fugue_as_given_and_nothing_else():
+    fill = ACTIONS["fill"]
+    plain = fill.fugue_args(Params(prompt="a fern"))
+    assert plain == ["--prompt", "a fern"]  # no place chosen: Fugue's own placement, nothing sent
+    placed = Placement(
+        on="gx10", provider="fal.ai", allow_remote=("fal.ai",), over_budget=("fal.ai", "RunPod"), fetch_missing=True
+    )
+    assert fill.fugue_args(Params(prompt="a fern", placement=placed)) == [
+        "--prompt", "a fern", "--on", "gx10", "--provider", "fal.ai", "--allow-remote", "fal.ai",
+        "--over-budget", "fal.ai", "--over-budget", "RunPod", "--fetch-missing",
+    ]  # fmt: skip
+    assert Placement().fugue_args() == [] and Placement(on="local").fugue_args() == ["--on", "local"]
+    for name in ACTIONS:  # every action takes a place, whatever else it takes
+        assert ACTIONS[name].fugue_args(Params(placement=Placement(on="gx10")))[-2:] == ["--on", "gx10"]

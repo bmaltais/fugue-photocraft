@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Mapping
 from typing import Any
 
@@ -22,7 +23,10 @@ def probe(environ: Mapping[str, str], timeout: float | None = None) -> dict[str,
         "selection": None,
         "reason": None,
         "code": None,
+        "binary": None,
     }
+    with contextlib.suppress(session_module.NotLaunched):
+        report["binary"] = session_module.photocraft_binary(environ).as_json()
     try:
         started = session_module.find(environ)
         with session_module.connect(started, timeout=timeout or ANSWER_WITHIN) as client:

@@ -27,8 +27,8 @@ Both routes authenticate by challenge: the control token is never sent, and the 
 
 `fill` takes the active document's selection, hands the area and its surroundings to Fugue, and pastes Fugue's fill back as one new layer with a layer mask, exactly where it belongs. One undo (Ctrl+Z) removes it. Your layers are never touched.
 
-- `launch [-- PHOTOCRAFT ARGS]` starts PhotoCraft on a free loopback port with a private token file (`$XDG_RUNTIME_DIR/fugue-photocraft/`, mode 0600) and an exchange folder (`$XDG_CACHE_HOME/fugue-photocraft/exchange`) as its only automation folders, and records them for `fill`. Anything after `--` goes to PhotoCraft (a picture to open, `--safe-gpu`). If PhotoCraft is already running it will not open the control port: close it first.
-- `fill` works on a rectangle, an ellipse, a lasso or any other selection. It uses your Fugue as it is: `fugue` on `PATH`, or the one in `FUGUE_BIN`, with your own Fugue home. `PHOTOCRAFT_BIN` names a PhotoCraft that is not on `PATH`.
+- `launch [-- PHOTOCRAFT ARGS]` starts PhotoCraft on a free loopback port with a private token file (`$XDG_RUNTIME_DIR/fugue-photocraft/`, mode 0600) and an exchange folder (`$XDG_CACHE_HOME/fugue-photocraft/exchange`) as its only automation folders, and records them for `fill`. Anything after `--` goes to PhotoCraft (a picture to open, `--safe-gpu`). If PhotoCraft is already running it will not open the control port: close it first. It starts the PhotoCraft the menu starts: `$PHOTOCRAFT_BIN` if set; else the program in the `Exec` line of the `ai.storyteller.photocraft.desktop` menu entry (the first found in `$XDG_DATA_HOME/applications`, then each `$XDG_DATA_DIRS/applications`; PhotoCraft's AppImage installs it), if that program can run; else `photocraft` on `PATH`. So an AppImage you launch from the menu wins over an older package left on `PATH`. It prints which one it started.
+- `fill` works on a rectangle, an ellipse, a lasso or any other selection. It uses your Fugue as it is: `fugue` on `PATH`, or the one in `FUGUE_BIN`, with your own Fugue home.
 - Ctrl+C cancels Fugue's run and leaves the document as it was.
 - If you switch documents, or edit the document, while Fugue works, nothing is pasted. The result is kept as a PSD in `$XDG_CACHE_HOME/fugue-photocraft/results/` and the command says where and exits non-zero.
 - Fugue's own errors (a missing model, no helper) are shown in Fugue's words.
@@ -110,14 +110,16 @@ Only the active document's picture area around the selection crosses over, so a 
 
 ```json
 {"connected": true, "version": "0.23.1", "document": {"name": "nook.jpg", "width": 1024, "height": 768},
- "selection": {"x": 520, "y": 240, "width": 200, "height": 330}, "reason": null, "code": null}
+ "selection": {"x": 520, "y": 240, "width": 200, "height": 330}, "reason": null, "code": null,
+ "binary": {"path": "/home/me/Applications/photocraft-0.24.2-linux-x86_64.AppImage", "source": "desktop_entry"}}
 ```
 
 - `reason` is plain words whenever there is something to fix, else `null`: no PhotoCraft to reach, PhotoCraft gone, an unsupported version (`connected` is false and `version` still names it), no document open, or no selection (`connected` is true, `selection` is `null`).
 - `code` is the stable form of `reason`, for a program: `null` when connected with a document and a selection, else one of `not_launched` (no PhotoCraft to reach: no agent link and not started by `launch`), `agent_link_off` (a PhotoCraft is running but is not letting programs in; the `reason` says how to), `not_answering` (gone, or no answer in 3 s), `unsupported_version`, `no_document`, `no_selection`, `refused` (PhotoCraft refused the document call, or answered in a way this companion cannot read). Match on `code`, never on the words of `reason`, which may change.
+- `binary` is the PhotoCraft `launch` would start: its `path` and `source` (`PHOTOCRAFT_BIN`, `desktop_entry` or `PATH`), or `null` when there is none. It is not the running one's version (that is `version`), and is not run to ask.
 - `document` and `selection` are `null` until there is one. Without `--json`, `status` prints the same as a sentence.
 
-`launch --json` prints `{"pid": 1234, "port": 41375}`, or `{"error": "plain words"}` and exits 1.
+`launch --json` prints `{"pid": 1234, "port": 41375, "binary": {"path": "...", "source": "desktop_entry"}}`, or `{"error": "plain words"}` and exits 1.
 
 `run ACTION ... --json` (and `fill --prompt TEXT [--seed N] --json`) prints one JSON object per line, flushed as each happens:
 

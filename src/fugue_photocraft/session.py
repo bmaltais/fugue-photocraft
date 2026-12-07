@@ -231,17 +231,103 @@ def ensure_token(path: Path) -> None:
     path.chmod(0o600)
 
 
-def photocraft_binary(environ: Mapping[str, str]) -> str:
-    wanted = environ.get("PHOTOCRAFT_BIN", "photocraft")
-    found = shutil.which(wanted, path=environ.get("PATH"))
+DESKTOP_ENTRY = "ai.storyteller.photocraft.desktop"  # the menu's PhotoCraft (its AppImage installs this one)
+_FIELD_CODES = {f"%{c}" for c in "fFuUdDnNickvm"}
+
+
+@dataclass(frozen=True)
+class Binary:
+    """The PhotoCraft `launch` starts: the command (program first) and where it came from."""
+
+    command: tuple[str, ...]
+    source: Literal["PHOTOCRAFT_BIN", "desktop_entry", "PATH"]
+
+    @property
+    def path(self) -> str:
+        return self.command[0]
+
+    def as_json(self) -> dict[str, str]:
+        return {"path": self.path, "source": self.source}
+
+
+def _desktop_entry(environ: Mapping[str, str]) -> Path | None:
+    """The first PhotoCraft desktop entry in the XDG data dirs, in the order the menu reads them."""
+    home = Path(environ.get("XDG_DATA_HOME") or Path(environ.get("HOME", "~")).expanduser() / ".local/share")
+    dirs = [home, *(Path(d) for d in (environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if d)]
+    return next((d / "applications" / DESKTOP_ENTRY for d in dirs if (d / "applications" / DESKTOP_ENTRY).is_file()),
+                None)  # fmt: skip
+
+
+def exec_command(entry: str) -> list[str]:
+    """The `Exec` of a desktop entry as arguments, per the Desktop Entry spec: quotes undone, field codes dropped."""
+    value, group = None, None
+    for line in entry.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            group = line
+        elif group == "[Desktop Entry]" and line.split("=", 1)[0].strip() == "Exec" and "=" in line:
+            value = line.split("=", 1)[1].strip()
+            break
+    if value is None:
+        return []
+    # The key file's string escapes first, then the Exec quoting: in "..." a backslash escapes " ` $ and itself.
+    value = value.replace("\\\\", "\0").replace("\\s", " ").replace("\\t", "\t").replace("\\n", "\n")
+    value = value.replace("\\r", "\r").replace("\0", "\\")
+    args, current, quoted, started, i = [], "", False, False, 0
+    while i < len(value):
+        char = value[i]
+        if quoted and char == "\\" and i + 1 < len(value):
+            current, i = current + value[i + 1], i + 2
+            continue
+        if char == '"':
+            quoted, started = not quoted, True
+        elif char == " " and not quoted:
+            if started:
+                args.append(current)
+            current, started = "", False
+        else:
+            current, started = current + char, True
+        i += 1
+    if started:
+        args.append(current)
+    return [arg.replace("%%", "%") for arg in args if arg not in _FIELD_CODES]
+
+
+def _runnable(program: str, environ: Mapping[str, str]) -> str | None:
+    return shutil.which(program, path=environ.get("PATH"))
+
+
+def photocraft_binary(environ: Mapping[str, str]) -> Binary:
+    """`$PHOTOCRAFT_BIN`, else what the menu's PhotoCraft entry runs, else `photocraft` on PATH.
+
+    The menu comes before PATH because a person who installed the AppImage launches that one, while an older
+    package may still leave `photocraft` on PATH.
+    """
+    if environ.get("PHOTOCRAFT_BIN"):
+        found = _runnable(environ["PHOTOCRAFT_BIN"], environ)
+        if not found:
+            raise NotLaunched(f"PHOTOCRAFT_BIN is {environ['PHOTOCRAFT_BIN']}, which is not a program that can run.")
+        return Binary((found,), "PHOTOCRAFT_BIN")
+    entry = _desktop_entry(environ)
+    if entry:
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            command = exec_command(entry.read_text(encoding="utf-8"))
+            found = _runnable(command[0], environ) if command else None
+            if found:
+                return Binary((found, *command[1:]), "desktop_entry")
+    found = _runnable("photocraft", environ)
     if not found:
-        raise NotLaunched("PhotoCraft is not installed: no `photocraft` on PATH. Set PHOTOCRAFT_BIN to its path.")
-    return found
+        raise NotLaunched(
+            f"PhotoCraft is not installed: no runnable {DESKTOP_ENTRY} menu entry and no `photocraft` on PATH. "
+            "Set PHOTOCRAFT_BIN to its path."
+        )
+    return Binary((found,), "PATH")
 
 
-def launch(extra_args: list[str], environ: Mapping[str, str]) -> Session:
-    """Start PhotoCraft with its control channel on, and record where `fill` finds it."""
-    binary = photocraft_binary(environ)
+def launch(extra_args: list[str], environ: Mapping[str, str], binary: Binary | None = None) -> Session:
+    """Start PhotoCraft (`binary`, else `photocraft_binary`) with its control channel on, and record where `fill`
+    finds it."""
+    binary = binary or photocraft_binary(environ)
     token = runtime_dir(environ) / "token"
     ensure_token(token)
     exchange = exchange_dir(environ)
@@ -251,7 +337,7 @@ def launch(extra_args: list[str], environ: Mapping[str, str]) -> Session:
     with log_path.open("ab") as log:
         process = subprocess.Popen(
             [
-                binary,
+                *binary.command,
                 "--control", str(port),
                 "--control-token-file", str(token),
                 "--automation-read-root", str(exchange),

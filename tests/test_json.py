@@ -18,7 +18,7 @@ from fugue_photocraft.job import Job, State
 from fugue_photocraft.pipeline import run_job
 from fugue_photocraft.previews import Previews
 
-STATUS_KEYS = ["connected", "version", "document", "selection", "reason", "code"]
+STATUS_KEYS = ["connected", "version", "document", "selection", "reason", "code", "binary"]
 
 
 def status(capsys):
@@ -46,6 +46,7 @@ def test_status_of_a_connected_photocraft_with_a_document_and_a_selection(env, w
         "selection": {"x": 520, "y": 240, "width": 200, "height": 330},
         "reason": None,
         "code": None,
+        "binary": {"path": env["PHOTOCRAFT_BIN"], "source": "PHOTOCRAFT_BIN"},
     }
     assert took < 0.3  # the panel asks about once a second
     # The version check, then the one document call; nothing else.
@@ -160,7 +161,9 @@ def test_launch_json_prints_the_pid_and_the_port(env, capsys):
     out = capsys.readouterr().out
     started = session.find(env)
     try:
-        assert json.loads(out) == {"pid": started.pid, "port": started.port} and out.count("\n") == 1
+        binary = {"path": env["PHOTOCRAFT_BIN"], "source": "PHOTOCRAFT_BIN"}
+        assert json.loads(out) == {"pid": started.pid, "port": started.port, "binary": binary}
+        assert out.count("\n") == 1
     finally:
         os.kill(started.pid, signal.SIGKILL)
 

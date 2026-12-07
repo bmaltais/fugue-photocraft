@@ -159,15 +159,17 @@ def split_passthrough(argv: Sequence[str]) -> tuple[list[str], list[str]]:
 
 def cmd_launch(args: argparse.Namespace, passthrough: list[str], environ: Mapping[str, str]) -> int:
     try:
-        started = session_module.launch(passthrough, environ)
+        binary = session_module.photocraft_binary(environ)
+        started = session_module.launch(passthrough, environ, binary)
     except (session_module.NotLaunched, ControlError) as error:
         if not args.json:
             raise
         print(json.dumps({"error": str(error)}), flush=True)
         return EXIT_FAILED
     if args.json:
-        print(json.dumps({"pid": started.pid, "port": started.port}), flush=True)
+        print(json.dumps({"pid": started.pid, "port": started.port, "binary": binary.as_json()}), flush=True)
         return 0
+    print(f"Started {binary.path} ({binary.source}).")
     print(f"PhotoCraft is running (pid {started.pid}) with its control channel on port {started.port}.")
     print('Select an area in it, then run: fugue-photocraft fill --prompt "..."')
     return 0

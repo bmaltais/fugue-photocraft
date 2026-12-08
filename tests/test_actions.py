@@ -654,6 +654,7 @@ def test_a_run_for_a_door_is_refused_once_another_document_is_active(env, world,
     open_nook(world, SELECTION)
     code, events = run(capsys, "remove", "--document", "0:photo.jpg")
     assert code == 1 and events[-1]["reason"] == "The active document is now nook.jpg, not photo.jpg."
+    assert events[-1]["code"] == "document_changed"  # what Fugue's panel matches on
     assert calls_of(env) == []
     assert run(capsys, "remove", "--document", "0:nook.jpg")[0] == 0
 

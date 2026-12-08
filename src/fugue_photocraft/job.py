@@ -49,6 +49,10 @@ class InvalidTransition(Exception):
 class Refused(Exception):
     """The job cannot start from what the person gave or selected. The message says what to change."""
 
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code  # for the refusals a program acts on (`document_changed`, `not_pasted`); the others are read
+
 
 def transition(state: State, event: Event) -> State:
     """The state after `event`, or InvalidTransition. Done, Failed and Cancelled end the job."""

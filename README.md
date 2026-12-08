@@ -157,7 +157,7 @@ Only the active document's picture area around the selection crosses over, so a 
 {"event": "lost", "message": "..."}
 ```
 
-A pick leaves a history step named after the row. The command looks at the active document every 250 ms (one `session.inspect`; `document.inspect` only when the document changed), undoes that step, and prints `door` with the document it was picked in (`INDEX:NAME`, its tab and name), so one undo still undoes what Fugue then does. `run ACTION --document INDEX:NAME` refuses when that document is no longer the active one. Only a door step recorded between two looks at the same active document, with nothing to redo before or after, starts anything:
+A pick leaves a history step named after the row. The command looks at the active document every 250 ms (one `session.inspect`; `document.inspect` only when the document changed), undoes that step, and prints `door` with the document it was picked in (`INDEX:NAME`, its tab and name), so one undo still undoes what Fugue then does. `run ACTION --document INDEX:NAME` refuses, with code `document_changed`, when that document is no longer the active one. Only a door step recorded between two looks at the same active document, with nothing to redo before or after, starts anything:
 
 - A door step that was already there (picked while nothing listened, or left by a crash), brought back by Undo, or on top of a tab switched to, starts nothing.
 - The undone door step stays as the one thing to redo, a no-op. Since a Redo of it and a second pick of the same row look the same, a pick made while there is something to redo starts nothing, leaves its step, and asks in a notice for the pick again ("Pick Fugue Remove again to start it").

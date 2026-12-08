@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .actions import NONE, Action, Params
+from .codes import Code
 from .control import ControlError
 from .crop import Box, padded_box
 from .fugue import Cancelled, Fugue, FugueError
@@ -75,7 +76,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             raise Refused("No document is open in PhotoCraft.")
         if params.document not in (None, start.key):
             picked = str(params.document).partition(":")[2]
-            raise Refused(f"The active document is now {start.name}, not {picked}.")
+            raise Refused(f"The active document is now {start.name}, not {picked}.", Code.DOCUMENT_CHANGED)
         why = action.problems(params, start.selection is not None)
         if why:
             raise Refused(why)
@@ -134,7 +135,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             # The first sentence is the whole story (Fugue shows only it); a selection is loaded, not pasted.
             nothing = "your selection is as it was" if kind.selects else "it was not pasted"
             ready = f"Fugue's result is ready, but {moved}, so {nothing}."
-            raise Refused(f"{ready} Fugue's result is kept in {kept}.") from None
+            raise Refused(f"{ready} Fugue's result is kept in {kept}.", NOT_PASTED) from None
         job.timed("back", began)
         job.send(Event.HANDED_BACK)
     except Cancelled:
@@ -142,7 +143,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
     except (Refused, ControlError, FugueError) as error:
         # A select job that Fugue could not finish (nothing matched) changed nothing: the selection is as it was.
         job.send(Event.FAIL, f"{error} {kind.unchanged}".strip() if isinstance(error, FugueError) else str(error))
-        job.code = error.code if isinstance(error, FugueError) else NOT_PASTED if guard_hit else None
+        job.code = error.code if isinstance(error, (FugueError, Refused)) else None
     finally:
         _tidy(
             setup,

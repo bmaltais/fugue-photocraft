@@ -147,6 +147,20 @@ Only the active document's picture area around the selection crosses over, so a 
 - Exactly one line ends the job: `done` (with the pasted layer's or the new document's name and the seconds each part took), `failed` (`reason` in plain words, its first sentence the whole story; `saved_to` is where Fugue's result was kept when it was ready but could not be pasted, else `null`; `code` is `not_pasted` in that case (the picture was closed, another is active, or it changed size: Fugue finished, so this is not a run that failed), Fugue's code when Fugue said no, such as `provider_unreachable` or `budget_exceeded`, else `null`), or `cancelled`. A `run` that cannot start at all (PhotoCraft not launched, no Fugue) gives just `failed`.
 - Exit codes are the same as without `--json`: 0, 1, 2 for bad arguments (nothing is printed to stdout then), 130 cancelled. SIGINT or SIGTERM cancels.
 
+## Doors
+
+`fugue-photocraft doors --json` puts Fugue's rows in PhotoCraft's **Filter > Plug-ins**: Fugue…, Fugue Remove, Fugue Select Subject, Fugue Upscale and Fugue Remove Background. Fugue runs it while its PhotoCraft panel has been opened. Each row is a WebAssembly filter that changes no pixel (`doors.py` writes the module, 376 bytes, no imports), installed again on every connection, because PhotoCraft keeps plug-ins only while it runs. It prints one line per event:
+
+```json
+{"event": "ready", "doors": ["panel", "remove", "select-subject", "upscale", "cutout"]}
+{"event": "door", "door": "remove"}
+{"event": "lost", "message": "..."}
+```
+
+A pick leaves a history step named after the row. The command looks at the active document every 250 ms, deletes that step, and prints `door`, so one undo still undoes what Fugue then does. A step that was there before its first look at a document is left alone. A line `{"notice": {"title": "Fugue: Remove done", "tone": "good"}}` on its input becomes a PhotoCraft notice that hides itself after a few seconds (title only: PhotoCraft 0.24.3 draws a notice's other lines too pale to read). When its input ends, or on SIGTERM, it removes the rows and exits 0.
+
+Limits: PhotoCraft greys the rows unless a pixel layer is active, a pick marks the document as changed, and on a large layer the empty filter itself takes up to a second before the pick is seen. Checked on PhotoCraft 0.24.3.
+
 ## How it works
 
 `ACTIONS` (src/fugue_photocraft/actions.py) is the table above: one row per action, with what it needs, its inputs, whether it takes a count (`count_max`) and the `fugue canvas act` arguments they become. A new action is a new row. What a result becomes in PhotoCraft is one handler per `result` kind (`results.py`: `layer`, `grow`, `document`, `selection`). A job is a state machine (`job.py`): idle, handing out, generating, handing back, done, failed, cancelled; the JSON `state` lines are its transitions. `variations.py` keeps a job's record and does `pick`, `keep` and `discard` on it. The group is made in the scratch document that holds Fugue's result, not in the person's, so the hand-back is the same one `layer.copyToDocument` as for a single layer. `previews.py` turns Fugue's "preview frame" lines into the progress lines: it finds the run among `fugue runs list`, reads `fugue runs events <run>` for the frame's file and the sampler's progress, and copies the file. The crop (`crop.py`) is the selection grown by 256 px, the largest context Fugue itself uses, so Fugue sees the same area it would in the whole picture and the fill is the same.

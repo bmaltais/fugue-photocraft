@@ -73,6 +73,9 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         start = setup.pc.active()
         if start is None:
             raise Refused("No document is open in PhotoCraft.")
+        if params.document not in (None, start.key):
+            picked = str(params.document).partition(":")[2]
+            raise Refused(f"The active document is now {start.name}, not {picked}.")
         why = action.problems(params, start.selection is not None)
         if why:
             raise Refused(why)

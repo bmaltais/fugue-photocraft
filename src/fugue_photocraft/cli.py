@@ -17,6 +17,7 @@ import queue
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -25,7 +26,7 @@ from . import fugue as fugue_module
 from . import session as session_module
 from . import status as status_module
 from .actions import ACTIONS, Action, Params, Placement
-from .control import ControlError
+from .control import CallRefused, ControlError
 from .fugue import Fugue, FugueError
 from .job import Job, State
 from .photocraft import PhotoCraft
@@ -36,7 +37,12 @@ from .variations import FAILED, Declined, Store, Variations
 
 EXIT_FAILED = 1
 EXIT_CANCELLED = 130
-DOORS_POLL = 0.25  # seconds between two looks for a picked door
+# Seconds between two looks for a picked door: often while the person works in PhotoCraft, less once it has been
+# quiet a while. Each look costs PhotoCraft a frame (measured 2026-12-08 on 0.24.3, hardware-drawn window: 6.7% of a
+# core at 0.25 s, 1.9% at 1 s, 0.2% with no look).
+DOORS_POLL = 0.25
+DOORS_QUIET_POLL = 1.0
+DOORS_QUIET_AFTER = 5.0
 DOORS_RETRY = 2.0  # seconds before looking for PhotoCraft again
 COUNT_HELP = "how many variations to make, 1 to 4 for an action that can (default 1): one group of layers, one undo"
 
@@ -98,6 +104,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--count", type=int, default=1, help=COUNT_HELP)
     run.add_argument(
         "--input", action="append", default=[], type=name_value, metavar="NAME=VALUE", help="an input of the action"
+    )
+    run.add_argument(
+        "--document",
+        metavar="INDEX:NAME",
+        help="the document a door was picked in, as its `door` event names it: refused unless it is the active one",
     )
     add_placement(run)
     fill = commands.add_parser("fill", help="fill the active document's selection from a prompt (`run fill`)")
@@ -224,13 +235,14 @@ def cmd_doors(environ: Mapping[str, str]) -> int:
                     out({"event": "ready", "doors": [door.key for door in doors_module.DOORS]})
                 while not notices.empty():
                     note = notices.get()
-                    doors_module.notice(client, str(note["title"]), str(note.get("tone", "neutral")))
+                    with contextlib.suppress(CallRefused):  # a PhotoCraft without notices (0.23.1): the link is fine
+                        doors_module.notice(client, str(note["title"]), str(note.get("tone", "neutral")))
                 if ended.is_set():
                     break
                 assert watcher is not None
-                door = watcher.poll()
-                if door is not None:
-                    out({"event": "door", "door": door.key})
+                pick = watcher.poll()
+                if pick is not None:
+                    out({"event": "door", "door": pick.door.key, "document": pick.document})
             except (session_module.NotLaunched, ControlError, OSError) as error:
                 if client is not None:
                     client.close()
@@ -239,7 +251,9 @@ def cmd_doors(environ: Mapping[str, str]) -> int:
                 if ended.wait(DOORS_RETRY):
                     break
                 continue
-            ended.wait(DOORS_POLL)
+            assert watcher is not None
+            quiet = time.monotonic() - watcher.changed_at > DOORS_QUIET_AFTER
+            ended.wait(DOORS_QUIET_POLL if quiet else DOORS_POLL)
     except KeyboardInterrupt:
         pass
     if client is not None:
@@ -279,6 +293,7 @@ def cmd_run(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             fetch_missing=args.fetch_missing,
             use_host_files=args.use_host_files,
         ),
+        document=getattr(args, "document", None),
     )
     events = JsonLines() if args.json else None
     try:

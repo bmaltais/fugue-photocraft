@@ -60,6 +60,7 @@ class Params:
     inputs: Mapping[str, str] | None = None  # `--input name=value`, by name
     count: int = 1  # how many variations to make
     placement: Placement = Placement()  # where it runs
+    document: str | None = None  # `--document`: the document a door was picked in, which must still be the active one
 
 
 @dataclass(frozen=True)

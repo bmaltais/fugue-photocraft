@@ -2,7 +2,7 @@
 
 PhotoCraft lets no client add a menu row, but it lets one install a WebAssembly filter (`plugin.install {data}`), and
 an installed filter is a row of its own. Each door is a filter that changes nothing: picking it leaves one history
-step named after it, which `Watcher.poll` finds, deletes (so one undo still undoes Fugue's work, not the door) and
+step named after it, which `Watcher.poll` finds, undoes (so one undo still undoes Fugue's work, not the door) and
 returns. A filter with no parameters runs at once, with no dialog. PhotoCraft greys every filter, ours too, while the
 active layer is not a pixel layer.
 
@@ -12,11 +12,14 @@ Plug-ins live as long as the PhotoCraft process, so they are installed again on 
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
+import time
 from dataclasses import dataclass
 from typing import Any
 
 from .control import CallRefused, ControlClient
+from .photocraft import document_key
 
 
 @dataclass(frozen=True)
@@ -170,31 +173,108 @@ def notice(client: ControlClient, title: str, tone: str = "neutral") -> None:
     client.call("ui.notice.post", {"title": title, "tone": tone})
 
 
+@dataclass(frozen=True)
+class Look:
+    """The active document as one poll saw it."""
+
+    index: int
+    name: str
+    path: str | None
+    revision: int
+    history: tuple[str, ...]
+    can_redo: bool
+
+    @property
+    def document(self) -> str:
+        return document_key(self.index, self.name)
+
+    def same_document(self, other: Look) -> bool:
+        return (self.index, self.name, self.path) == (other.index, other.name, other.path)
+
+    def new_door(self, before: Look) -> Door | None:
+        """The door whose step is the one step recorded since `before`, in the same document, if any. A full history
+        drops its oldest step as it grows."""
+        if not (self.same_document(before) and self.history) or self.can_redo or self.history == before.history:
+            return None
+        if self.history != (before.history + self.history[-1:])[-len(self.history) :]:
+            return None
+        return BY_NAME.get(self.history[-1])
+
+
+@dataclass(frozen=True)
+class Pick:
+    door: Door
+    document: str  # Look.document
+
+
 class Watcher:
-    """Finds the door a person picked since the last look. A door step that was there before the first look at its
-    document is left alone: nobody was listening when it was picked."""
+    """Finds the door a person picked between two looks, and takes its step back off the history.
+
+    Only a door step recorded between two looks at the same active document counts, never one that was already there
+    (picked while nobody listened, or left by a crash) nor one brought back by Undo or a tab switch. A look that had
+    something to redo cannot tell a pick from a Redo of a door step, so it starts nothing and asks for the pick again.
+
+    The step goes with one `edit.undo`, never `history.deleteState`: in linear history that drops every later state, so
+    a step the person made meanwhile would go too. The undone door step stays as the one thing to redo, a no-op that
+    starts nothing (above). If the undo did not take off exactly that step, `edit.redo` puts back what it took.
+    """
 
     def __init__(self, client: ControlClient) -> None:
         self.client = client
-        self._seen: dict[str, int] = {}  # document name: the revision last looked at
+        self._last: Look | None = None
+        self.changed_at = time.monotonic()  # when a look last saw the active document change
 
-    def _look(self) -> dict[str, Any] | None:
+    def _look(self) -> Look | None:
+        """The active document. `session.inspect` is the cheap call; `document.inspect` only when its revision moved."""
         try:
-            info: dict[str, Any] = self.client.execute("document.inspect", {})
-        except CallRefused:  # no document open, or a modal dialog is
+            session = self.client.execute("session.inspect", {})
+            index = session.get("active")
+            entry = next((d for d in session["documents"] if d["index"] == index), None)
+            if entry is None:
+                return None
+            last = self._last
+            key = (int(index), str(entry["name"]), entry.get("path"), int(entry["revision"]))
+            if last and key == (last.index, last.name, last.path, last.revision):
+                return last
+            info = self.client.execute("document.inspect", {"document": key[0]})
+        except CallRefused:  # the document closed meanwhile, or a modal dialog is open
             return None
-        self._seen[str(info["name"])] = int(info["revision"])
-        return info
+        return Look(
+            index=key[0],
+            name=key[1],
+            path=key[2],
+            revision=int(info["revision"]),
+            history=tuple(str(step) for step in info["history"]),
+            can_redo=bool(info.get("canRedo", True)),
+        )
 
-    def poll(self) -> Door | None:
-        before = dict(self._seen)
-        info = self._look()
-        if info is None or not info["history"]:
+    def poll(self) -> Pick | None:
+        before, now = self._last, self._look()
+        self._last = now
+        if now is not before:
+            self.changed_at = time.monotonic()
+        if before is None or now is None or now is before:
             return None
-        door = BY_NAME.get(str(info["history"][-1]))
-        if door is None or before.get(str(info["name"])) in (None, int(info["revision"])):
+        door = now.new_door(before)
+        if door is None:
             return None
-        # The state is given, never the default "current": a step the person made since the look is not deleted.
-        self.client.execute("history.deleteState", {"state": len(info["history"]) - 1})
-        self._look()  # its new revision is not a new pick
-        return door
+        if before.can_redo:
+            with contextlib.suppress(CallRefused):
+                notice(self.client, f"Pick {door.name} again to start it")
+            return None
+        return Pick(door, now.document) if self._take_back(now) else None
+
+    def _take_back(self, picked: Look) -> bool:
+        """Undo the door step of `picked`; True if that is what went. Else what went is redone and the pick dropped."""
+        try:
+            self.client.execute("edit.undo", {})
+        except CallRefused:  # a job runs or a dialog is open: nothing changed, and the no-op step may stay
+            return True
+        after = self._look()
+        if after and after.same_document(picked) and after.history == picked.history[:-1] and after.can_redo:
+            self._last = after
+            return True
+        with contextlib.suppress(CallRefused):  # nothing to redo: a step the person made after the undo cleared it
+            self.client.execute("edit.redo", {})
+        self._last = None
+        return False

@@ -31,6 +31,11 @@ def without_variation_suffix(name: str) -> str:
     return VARIATION_SUFFIX.sub("", name)
 
 
+def document_key(index: int, name: str) -> str:
+    """A document as a door event names it and `run --document` takes it back: its tab's place and its name."""
+    return f"{index}:{name}"
+
+
 # Why a finished result could not go back, as the end of "Fugue's result is ready, but ...".
 CLOSED = "the picture was closed"
 SWAPPED = "another picture is open in PhotoCraft"
@@ -55,6 +60,10 @@ class DocState:
     @property
     def size(self) -> Box:
         return Box(0, 0, self.width, self.height)
+
+    @property
+    def key(self) -> str:
+        return document_key(self.index, self.name)
 
     def one_step_after(self, start: DocState) -> bool:
         """Whether this is `start` plus exactly one new history step. A full history drops its oldest as it grows."""

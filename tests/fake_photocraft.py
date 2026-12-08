@@ -15,6 +15,7 @@ import json
 import secrets
 import socketserver
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,7 @@ class FakePhotoCraft:
         self.connections = 0
         self.plugins: dict[str, bytes] = {}  # id: the module installed with `plugin.install {data}`
         self.notices: list[dict[str, Any]] = []
+        self.before_call: Callable[[str], None] | None = None  # runs before each call: what the person does meanwhile
         self._next_layer = 10
         self._lock = threading.Lock()
         owner = self
@@ -108,10 +110,12 @@ class FakePhotoCraft:
         return self.active
 
     def edit(self, index: int, step: str) -> None:
-        """The person does something in a document."""
-        doc = self.docs[index]
-        doc["history"].append(step)
-        doc["revision"] += 1
+        """The person does something in a document: one history step, which clears what there was to redo."""
+        self._record(self.docs[index], step, None)
+
+    def press(self, command: str) -> None:
+        """The person picks Edit > Undo or Redo in the active document."""
+        self._command(command, {})
 
     def names(self) -> list[str]:
         return [d["name"] for d in self.docs]
@@ -192,6 +196,8 @@ class FakePhotoCraft:
     def _dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
         method, params = message["method"], message.get("params") or {}
         label = f"engine.execute:{params['command']}" if method == "engine.execute" else method
+        if self.before_call:
+            self.before_call(label)
         self.calls.append((label, params.get("params", {}) if method == "engine.execute" else params))
         try:
             if method == "engine.execute":
@@ -216,7 +222,7 @@ class FakePhotoCraft:
                     ],
                 },
             }
-        if method == "ui.notice.post":
+        if method == "ui.notice.post" and not self.version.startswith("0.23"):  # new in 0.24
             self.notices.append(params)
             return {"id": len(self.notices)}
         if method == "app.save":
@@ -243,13 +249,24 @@ class FakePhotoCraft:
             selection = doc["selection"]
             return {
                 "name": doc["name"],
+                "path": doc["path"],
                 "width": doc["width"],
                 "height": doc["height"],
                 "revision": doc["revision"],
                 "history": list(doc["history"]),
+                "canUndo": bool(doc["undo"]),
+                "canRedo": bool(doc["redo"]),
                 "hasSelection": selection is not None,
                 "selectionBounds": selection,
                 "layers": doc["layers"],
+            }
+        if command == "session.inspect":
+            return {
+                "active": self.active if self.docs else None,
+                "documents": [
+                    {"index": i, "name": d["name"], "path": d["path"], "revision": d["revision"]}
+                    for i, d in enumerate(self.docs)
+                ],
             }
         if command == "prefs.get":
             return self.integrations
@@ -372,18 +389,10 @@ class FakePhotoCraft:
         if command == "plugin.remove":
             self.plugins.pop(p["id"])
             return {"id": p["id"]}
-        if (
-            command == "history.deleteState"
-        ):  # linear history: that state and every later one go (here, steps of `edit`)
-            doc = self.docs[self.active]
-            del doc["history"][p["state"] :]
-            doc["redo"] = []
-            doc["revision"] += 1
-            return {"states": len(doc["history"]), "current": doc["history"][-1]}
         if command == "edit.undo":
             doc = self.docs[self.active]
             if not doc["undo"]:
-                return False
+                raise ValueError("command `edit.undo` is not available right now: nothing to undo")
             doc["redo"].append((doc["width"], doc["height"], doc["layers"], doc["selection"], doc["history"][-1]))
             doc["width"], doc["height"], doc["layers"], doc["selection"] = doc["undo"].pop()
             doc["history"].pop()

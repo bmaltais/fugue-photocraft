@@ -153,11 +153,17 @@ Only the active document's picture area around the selection crosses over, so a 
 
 ```json
 {"event": "ready", "doors": ["panel", "remove", "select-subject", "upscale", "cutout"]}
-{"event": "door", "door": "remove"}
+{"event": "door", "door": "remove", "document": "0:photo.jpg"}
 {"event": "lost", "message": "..."}
 ```
 
-A pick leaves a history step named after the row. The command looks at the active document every 250 ms, deletes that step, and prints `door`, so one undo still undoes what Fugue then does. A step that was there before its first look at a document is left alone. A line `{"notice": {"title": "Fugue: Remove done", "tone": "good"}}` on its input becomes a PhotoCraft notice that hides itself after a few seconds (title only: PhotoCraft 0.24.3 draws a notice's other lines too pale to read). When its input ends, or on SIGTERM, it removes the rows and exits 0.
+A pick leaves a history step named after the row. The command looks at the active document every 250 ms (one `session.inspect`; `document.inspect` only when the document changed), undoes that step, and prints `door` with the document it was picked in (`INDEX:NAME`, its tab and name), so one undo still undoes what Fugue then does. `run ACTION --document INDEX:NAME` refuses when that document is no longer the active one. Only a door step recorded between two looks at the same active document, with nothing to redo before or after, starts anything:
+
+- A door step that was already there (picked while nothing listened, or left by a crash), brought back by Undo, or on top of a tab switched to, starts nothing.
+- The undone door step stays as the one thing to redo, a no-op. Since a Redo of it and a second pick of the same row look the same, a pick made while there is something to redo starts nothing, leaves its step, and asks in a notice for the pick again ("Pick Fugue Remove again to start it").
+- The step goes with one `edit.undo`, never `history.deleteState`, which also drops every later step. If the undo took anything but the door step (a step the person made, or another document after a tab switch), `edit.redo` puts it back and the pick starts nothing.
+
+A line `{"notice": {"title": "Fugue: Remove done", "tone": "good"}}` on its input becomes a PhotoCraft notice that hides itself after a few seconds (title only: PhotoCraft 0.24.3 draws a notice's other lines too pale to read). When its input ends, or on SIGTERM, it removes the rows and exits 0.
 
 Limits: PhotoCraft greys the rows unless a pixel layer is active, a pick marks the document as changed, and on a large layer the empty filter itself takes up to a second before the pick is seen. Checked on PhotoCraft 0.24.3.
 

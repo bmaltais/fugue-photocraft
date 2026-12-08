@@ -19,7 +19,7 @@ from typing import Any
 
 # PhotoCraft's major.minor series this companion was written and tested against, with the version tried.
 # A new series is added here once its calls have been checked, not before.
-SUPPORTED_VERSIONS: dict[str, str] = {"0.23": "0.23.1", "0.24": "0.24.0-rc.2"}
+SUPPORTED_VERSIONS: dict[str, str] = {"0.23": "0.23.1", "0.24": "0.24.3"}
 
 # PhotoCraft 0.24 closes a control connection that has been quiet for 30 s (measured on 0.24.0-rc.2), and a job
 # leaves it quiet while Fugue works. A call after this long a silence opens a fresh connection first, as

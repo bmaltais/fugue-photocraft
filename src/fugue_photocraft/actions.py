@@ -14,6 +14,7 @@ from typing import Any
 from .crop import CONTEXT_MARGIN
 
 REQUIRED, OPTIONAL, NONE = "required", "optional", "none"
+NEEDS = (REQUIRED, OPTIONAL, NONE)
 MAX_TITLE = 40  # characters of the prompt in the name of a document it makes
 MAX_MODEL_NAME = 255  # characters of a model file's name (a path under a model folder)
 
@@ -181,6 +182,8 @@ class Action:
     # The whole picture is handed over, selection or not (Select): the mask that comes back is the picture's size, so it
     # can become PhotoCraft's selection as it is, and Fugue looks in the area exactly as it does in its own window.
     whole: bool = False
+    # `--set KEY=VALUE` of `fugue canvas act`, as given: an own workflow's inputs, which Fugue checks in its own words.
+    sets: tuple[tuple[str, str], ...] = ()
 
     def as_json(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -254,6 +257,8 @@ class Action:
         values = self.values(params)
         for item in self.inputs:
             args += item.fugue_args(values[item.name], values)
+        for key, value in self.sets:
+            args += ["--set", f"{key}={value}"]
         if self.on_layer:
             args += ["--layer", self.base_name]
         return args + params.placement.fugue_args()
@@ -279,6 +284,32 @@ STRENGTH = Input("strength", (), "100", ("--set", "strength={}"), bounds=(10, 10
 # Fugue lists for the action. Only the actions whose Fugue template has a `model` input and whose work is the same with
 # another file of the model's family (Fill, Remove, Expand, Create); Remove too, now that it is Klein alone.
 MODEL = Input("model", (), "", ("--set", "model={}"), advanced=True, model=True)
+
+WORKFLOW = "workflow"  # the route for the person's own workflows: `run workflow`, its Action built from flags
+WORKFLOW_RESULTS = ("layer", "document", "selection")  # what an own workflow's result can be (Fugue reads its graph)
+MAX_VARIATIONS = 4
+
+
+def workflow(
+    fugue_action: str, result: str, selection: str, title: str, sets: tuple[tuple[str, str], ...] = ()
+) -> Action:
+    """An own workflow, as Fugue's panel describes it: what it runs, what it makes, what it asks of the selection, and
+    its name, which names the group of its variations and a document it makes. A prompt and a seed are sent when given:
+    Fugue's panel gives them only to a workflow that takes them."""
+    return Action(
+        WORKFLOW,
+        fugue_action,
+        selection=selection,
+        prompt=OPTIONAL,
+        seed=True,
+        result=result,
+        document_name=title.replace("{", "{{").replace("}", "}}"),  # the person's words, not a format
+        count_max=1 if result == "selection" else MAX_VARIATIONS,
+        group=title,
+        whole=result == "selection",  # a mask the picture's size, as Select's
+        sets=sets,
+    )
+
 
 ACTIONS: dict[str, Action] = {
     action.name: action
@@ -413,5 +444,8 @@ ACTIONS: dict[str, Action] = {
             count_max=4,
             group="Create",
         ),
+        # The marker a newer Fugue reads to offer the person's own workflows through `run workflow`. It has no words in
+        # an older Fugue's panel, which hides it, and `run workflow` builds the Action it runs from its flags.
+        workflow(WORKFLOW, "layer", OPTIONAL, ""),
     )
 }

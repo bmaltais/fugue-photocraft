@@ -134,10 +134,8 @@ def _act(home, args, mode, stderr, pause, wait_for_cancel) -> None:
         wait_for_cancel()
     if (home / "act_error").exists():
         _fail(*json.loads((home / "act_error").read_text()))
-    if args[3] in (
-        "select-words",
-        "select-subject",
-    ):  # a select action: no layer, the selection's hash and, if asked, a file
+    if args[3] in ("select-words", "select-subject") or "--selection-out" in args:
+        # a select action (an own one too): no layer, the selection's hash and, if asked, a file
         if "--selection-out" in args:
             Path(args[args.index("--selection-out") + 1]).write_bytes(b"mask")
         out = {"canvas": args[2], "status": "ok", "layers": [], "selection": "sha256:" + "ab" * 32}

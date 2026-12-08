@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from .actions import NONE, Action, Params
-from .codes import Code
 from .control import ControlError
 from .crop import Box, padded_box
 from .fugue import Cancelled, Fugue, FugueError
@@ -76,7 +75,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             raise Refused("No document is open in PhotoCraft.")
         if params.document not in (None, start.key):
             picked = str(params.document).partition(":")[2]
-            raise Refused(f"The active document is now {start.name}, not {picked}.", Code.DOCUMENT_CHANGED)
+            raise Refused(f"The active document is now {start.name}, not {picked}.", DOCUMENT_CHANGED)
         why = action.problems(params, start.selection is not None)
         if why:
             raise Refused(why)
@@ -155,6 +154,9 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             setup.store.drop(job.id)
     return job
 
+
+# A door's run refused because the person switched documents after the pick: the one `run` refusal a program acts on.
+DOCUMENT_CHANGED = "document_changed"
 
 NO_SELECTION_OUT = "This Fugue cannot hand a selection back (`canvas act --selection-out` needs a newer one)."
 

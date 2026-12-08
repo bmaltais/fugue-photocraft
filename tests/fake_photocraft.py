@@ -7,6 +7,7 @@ the selection and becomes the active document, as there.
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import hmac
@@ -55,6 +56,8 @@ class FakePhotoCraft:
         self.coalesce = True  # whether a `coalesce` key joins an edit to the step before it, as PhotoCraft 0.23.1 does
         self.idle_close: float | None = None  # seconds: a connection quiet this long is closed, as PhotoCraft 0.24 does
         self.connections = 0
+        self.plugins: dict[str, bytes] = {}  # id: the module installed with `plugin.install {data}`
+        self.notices: list[dict[str, Any]] = []
         self._next_layer = 10
         self._lock = threading.Lock()
         owner = self
@@ -213,6 +216,9 @@ class FakePhotoCraft:
                     ],
                 },
             }
+        if method == "ui.notice.post":
+            self.notices.append(params)
+            return {"id": len(self.notices)}
         if method == "app.save":
             (self.root / params["path"]).write_bytes(b"fake")
             return {"path": params["path"], "warnings": []}
@@ -356,6 +362,24 @@ class FakePhotoCraft:
             self.anchors.append(p.get("anchor"))
             doc["width"], doc["height"], doc["selection"] = p["width"], p["height"], None
             return {"width": p["width"], "height": p["height"], "offset": [0, 0]}
+        if command == "plugin.install":
+            data = base64.b64decode(p["data"])
+            assert data.startswith(b"\x00asm")
+            text = data[data.index(b'{"id"') :].decode(errors="replace")
+            plugin_id = json.JSONDecoder().raw_decode(text)[0]["id"]  # the manifest, as the module carries it
+            self.plugins[plugin_id] = data
+            return {"id": plugin_id}
+        if command == "plugin.remove":
+            self.plugins.pop(p["id"])
+            return {"id": p["id"]}
+        if (
+            command == "history.deleteState"
+        ):  # linear history: that state and every later one go (here, steps of `edit`)
+            doc = self.docs[self.active]
+            del doc["history"][p["state"] :]
+            doc["redo"] = []
+            doc["revision"] += 1
+            return {"states": len(doc["history"]), "current": doc["history"][-1]}
         if command == "edit.undo":
             doc = self.docs[self.active]
             if not doc["undo"]:

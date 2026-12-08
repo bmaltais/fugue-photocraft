@@ -1,9 +1,10 @@
 """The command line: `launch`, `status`, `actions`, `run ACTION` and `fill --prompt TEXT` (a name for `run fill`),
-and for a job that made variations `pick`, `keep` and `discard`, each with `--json` for a program that reads them.
+for a job that made variations `pick`, `keep` and `discard`, each with `--json` for a program that reads them, and
+`doors`, which keeps Fugue's rows in PhotoCraft's Filter menu and says which one is picked.
 
 With `--json` the one thing on stdout is JSON: an object for `status` and `launch`, a list for `actions`, one object
-per line for `run` and `fill`, one object for `pick`, `keep` and `discard`. What a person would read goes to stderr as
-before.
+per line for `run`, `fill` and `doors`, one object for `pick`, `keep` and `discard`. What a person would read goes to
+stderr as before.
 """
 
 from __future__ import annotations
@@ -12,12 +13,14 @@ import argparse
 import contextlib
 import json
 import os
+import queue
 import signal
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from . import doors as doors_module
 from . import fugue as fugue_module
 from . import session as session_module
 from . import status as status_module
@@ -33,6 +36,8 @@ from .variations import FAILED, Declined, Store, Variations
 
 EXIT_FAILED = 1
 EXIT_CANCELLED = 130
+DOORS_POLL = 0.25  # seconds between two looks for a picked door
+DOORS_RETRY = 2.0  # seconds before looking for PhotoCraft again
 COUNT_HELP = "how many variations to make, 1 to 4 for an action that can (default 1): one group of layers, one undo"
 
 
@@ -71,6 +76,15 @@ def build_parser() -> argparse.ArgumentParser:
         "exchange folder, and record where `fill` finds them. Anything after -- is passed to PhotoCraft.",
     )
     status = commands.add_parser("status", help="say whether PhotoCraft is there, and what it has open and selected")
+    doors = commands.add_parser(
+        "doors",
+        help="put Fugue's rows in PhotoCraft's Filter > Plug-ins and say which one is picked, until stdin ends",
+        description="Install Fugue's rows in PhotoCraft's Filter > Plug-ins, on every connection, and print one line "
+        'per pick: {"event": "door", "door": KEY}, KEY being `panel` or an action. Its history step is deleted. '
+        'Lines on stdin of the form {"notice": {"title": TEXT, "tone": good|bad|...}} become PhotoCraft toasts. '
+        "When stdin ends (or on SIGTERM) the rows are removed.",
+    )
+    doors.add_argument("--json", action="store_true", help="one JSON object per line on stdout (the only output)")
     actions = commands.add_parser("actions", help="list the actions: what each needs and what it makes")
     run = commands.add_parser(
         "run",
@@ -178,6 +192,60 @@ def cmd_launch(args: argparse.Namespace, passthrough: list[str], environ: Mappin
 def cmd_status(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     report = status_module.probe(environ)
     print(json.dumps(report) if args.json else status_module.sentence(report), flush=True)
+    return 0
+
+
+def cmd_doors(environ: Mapping[str, str]) -> int:
+    """The `doors` loop. PhotoCraft may come and go: each connection installs the rows again, since PhotoCraft keeps
+    them only while it runs. Notices wait for a connection; the last one is posted before the end."""
+    out = JsonLines()
+    notices: queue.Queue[dict[str, Any]] = queue.Queue()
+    ended = threading.Event()
+
+    def read_stdin() -> None:
+        for line in sys.stdin:
+            try:
+                notices.put(dict(json.loads(line)["notice"]))
+            except (ValueError, KeyError, TypeError):
+                out({"event": "problem", "message": f"not a notice: {line.strip()[:200]}"})
+        ended.set()
+
+    threading.Thread(target=read_stdin, daemon=True).start()
+    signal.signal(signal.SIGTERM, lambda *_: ended.set())
+    client = None
+    watcher = None
+    try:
+        while True:
+            try:
+                if client is None:
+                    client = session_module.connect(session_module.find(environ), timeout=10)
+                    doors_module.install(client)
+                    watcher = doors_module.Watcher(client)
+                    out({"event": "ready", "doors": [door.key for door in doors_module.DOORS]})
+                while not notices.empty():
+                    note = notices.get()
+                    doors_module.notice(client, str(note["title"]), str(note.get("tone", "neutral")))
+                if ended.is_set():
+                    break
+                assert watcher is not None
+                door = watcher.poll()
+                if door is not None:
+                    out({"event": "door", "door": door.key})
+            except (session_module.NotLaunched, ControlError, OSError) as error:
+                if client is not None:
+                    client.close()
+                    client = None
+                    out({"event": "lost", "message": str(error)})
+                if ended.wait(DOORS_RETRY):
+                    break
+                continue
+            ended.wait(DOORS_POLL)
+    except KeyboardInterrupt:
+        pass
+    if client is not None:
+        with contextlib.suppress(ControlError, OSError):
+            doors_module.remove(client)
+        client.close()
     return 0
 
 
@@ -382,6 +450,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_status(args, environ)
         if args.command == "actions":
             return cmd_actions(args)
+        if args.command == "doors":
+            return cmd_doors(environ)
         if args.command in ("pick", "keep", "discard"):
             return cmd_variation(args, environ)
         return cmd_run(args, environ)

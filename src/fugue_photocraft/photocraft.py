@@ -31,8 +31,15 @@ def without_variation_suffix(name: str) -> str:
     return VARIATION_SUFFIX.sub("", name)
 
 
+# Why a finished result could not go back, as the end of "Fugue's result is ready, but ...".
+CLOSED = "the picture was closed"
+SWAPPED = "another picture is open in PhotoCraft"
+RESIZED = "the picture changed size"
+
+
 class DocumentMoved(Exception):
-    """The person's document is not the one the job started on, or it was edited meanwhile."""
+    """The job's document cannot take its result: it was closed, another is active, or it changed size. Its one
+    argument is CLOSED, SWAPPED or RESIZED. Other edits do not count: the result is a new layer placed by offset."""
 
 
 @dataclass(frozen=True)
@@ -40,7 +47,6 @@ class DocState:
     index: int
     name: str
     path: str | None
-    revision: int
     history: tuple[str, ...]
     width: int
     height: int
@@ -49,14 +55,6 @@ class DocState:
     @property
     def size(self) -> Box:
         return Box(0, 0, self.width, self.height)
-
-    def moved_from(self, start: DocState) -> str | None:
-        """Why the job must not paste here: this is another document, or the history moved. None if all is as it was."""
-        if (self.index, self.name, self.path) != (start.index, start.name, start.path):
-            return f"The active document is now {self.name}, not {start.name}."
-        if self.revision != start.revision or self.history != start.history:
-            return f"{start.name} was edited while Fugue worked."
-        return None
 
     def one_step_after(self, start: DocState) -> bool:
         """Whether this is `start` plus exactly one new history step. A full history drops its oldest as it grows."""
@@ -92,7 +90,6 @@ class PhotoCraft:
             index=index,
             name=str(info["name"]),
             path=path,
-            revision=int(info["revision"]),
             history=tuple(str(step) for step in info["history"]),
             width=int(info["width"]),
             height=int(info["height"]),
@@ -177,10 +174,20 @@ class PhotoCraft:
         at = named[-1]
         return top[:at] or [top[at]]
 
-    def check_unmoved(self, origin: DocState) -> None:
-        moved = self.inspect(origin.index).moved_from(origin)
-        if moved:
-            raise DocumentMoved(moved)
+    def check_unmoved(self, origin: DocState, active: bool = False) -> DocState:
+        """`origin` as it is now. Raises DocumentMoved unless it is still open where it was, at the same size, and
+        (with `active`) the active document. Edits in it are fine: they cannot misplace a layer pasted by offset."""
+        index, documents = self.documents()
+        here = next((d for d in documents if d["index"] == origin.index), None)
+        if here is None or (here["name"], here.get("path")) != (origin.name, origin.path):
+            open_ = any((d["name"], d.get("path")) == (origin.name, origin.path) for d in documents)
+            raise DocumentMoved(SWAPPED if open_ else CLOSED)
+        if active and index != origin.index:
+            raise DocumentMoved(SWAPPED)
+        now = self.inspect(origin.index)
+        if (now.width, now.height) != (origin.width, origin.height):
+            raise DocumentMoved(RESIZED)
+        return now
 
     def paste(
         self,

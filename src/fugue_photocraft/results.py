@@ -57,6 +57,7 @@ class Handed:
     documents: tuple[str, ...] = ()  # every document made, when there are variations
     group: int | None = None  # the group's layer id, for variations
     members: tuple[Member, ...] = ()  # the variations, 1 first
+    before: tuple[str, ...] = ()  # the document's history right before the paste (the person may have edited it)
     history: tuple[str, ...] = ()  # the document's history right after the paste
     selected: bool = False  # the result is the document's selection now
 
@@ -76,7 +77,7 @@ def hand_back_layer(back: Back) -> Handed:
         )
     ordered = in_variation_order(rows)
     group = pc.group_variations(source, ordered, back.group)
-    pc.check_unmoved(back.origin)
+    before = pc.check_unmoved(back.origin).history
     # The key is the job's: a later pick joins this step instead of adding one.
     pasted = pc.paste(back.origin, source, [group], back.offset, back.key)
     pc.finish_paste(back.origin)
@@ -94,7 +95,7 @@ def hand_back_layer(back: Back) -> Handed:
         Member(index, int(row["id"]), str(row.get("name", "")))
         for index, row in enumerate(in_variation_order(inside), start=1)
     )
-    return Handed(layer=back.group, group=pasted.ids[0], members=members, history=history)
+    return Handed(layer=back.group, group=pasted.ids[0], members=members, before=before, history=history)
 
 
 def hand_back_grow(back: Back) -> Handed:
@@ -104,7 +105,7 @@ def hand_back_grow(back: Back) -> Handed:
     if size[0] < origin.width or size[1] < origin.height or size == (origin.width, origin.height):
         raise ControlError("Fugue's result is not bigger than the picture, so there is nothing to grow into.")
     rows = pc.result_layers(source, back.base)
-    pc.check_unmoved(origin)
+    now = pc.check_unmoved(origin)  # one step after this, not after the job's start: the person may have edited
     # A shape grows the same on both sides (Fugue's `--ratio`): the picture is held in the middle. One side holds it
     # at the edge opposite.
     anchor = "center" if back.values.get("ratio", "none") != "none" else ANCHOR[back.values["side"]]
@@ -114,7 +115,7 @@ def hand_back_grow(back: Back) -> Handed:
     except ControlError:
         pc.undo(1)
         raise
-    if not pc.inspect(origin.index).one_step_after(origin):
+    if not pc.inspect(origin.index).one_step_after(now):
         pc.undo(2)
         raise Refused("PhotoCraft kept the resize and the new layer as two history steps, so nothing was changed.")
     pc.finish_paste(origin)

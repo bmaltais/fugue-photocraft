@@ -144,24 +144,73 @@ def test_guard_another_document_active_means_nothing_is_pasted(world):
 
     world.setup.fugue = SwitchingFugue(world.setup.fugue, switch)
     job = run_job(FILL, PROMPT, world.setup)
-    assert job.state is State.FAILED
-    assert "active document is now holiday.jpg" in job.reason and "Nothing was pasted" in job.reason
+    assert job.state is State.FAILED and job.code == "not_pasted"
+    kept = list(world.results.iterdir())
+    assert len(kept) == 1 and kept[0].suffix == ".psd" and job.saved_to == str(kept[0])
+    # The first sentence is what Fugue shows; the kept file comes after it.
+    assert job.reason == (
+        "Fugue's result is ready, but another picture is open in PhotoCraft, so it was not pasted. "
+        f"Fugue's result is kept in {kept[0]}."
+    )
     assert world.server.called("engine.execute:layer.copyToDocument") == []
     assert world.server.active == 1  # the person's document is left where they put it
-    kept = list(world.results.iterdir())
-    assert len(kept) == 1 and kept[0].suffix == ".psd" and str(kept[0]) in job.reason
-    assert job.saved_to == str(kept[0])
     assert list(world.exchange.iterdir()) == []
 
 
-def test_guard_a_changed_history_means_nothing_is_pasted(world):
+def test_guard_an_edit_elsewhere_in_the_document_still_pastes(world):
     open_nook(world)
-    world.setup.fugue = SwitchingFugue(world.setup.fugue, lambda: world.server.edit(0, "Brush"))
+    world.server.psd_size = (712, 842)
+    world.setup.fugue = SwitchingFugue(world.setup.fugue, lambda: world.server.edit(0, "Delete Layer"))
     job = run_job(FILL, PROMPT, world.setup)
-    assert job.state is State.FAILED and "was edited while Fugue worked" in job.reason
+    assert job.state is State.DONE and job.code is None and job.saved_to is None
+    assert len(world.server.called("engine.execute:layer.copyToDocument")) == 1
+    assert world.server.docs[0]["history"][:2] == ["Open", "Delete Layer"] and len(world.server.docs[0]["history"]) == 3
+    assert list(world.results.iterdir()) == []
+
+
+def test_guard_a_resized_document_gets_nothing(world):
+    open_nook(world)
+    world.server.psd_size = (712, 842)
+
+    def resize():
+        world.server.docs[0]["height"] = 500
+        world.server.edit(0, "Canvas Size")
+
+    world.setup.fugue = SwitchingFugue(world.setup.fugue, resize)
+    job = run_job(FILL, PROMPT, world.setup)
+    assert job.state is State.FAILED and job.code == "not_pasted" and job.saved_to
+    assert job.reason == (
+        "Fugue's result is ready, but the picture changed size, so it was not pasted. "
+        f"Fugue's result is kept in {job.saved_to}."
+    )
     assert world.server.called("engine.execute:layer.copyToDocument") == []
-    assert world.server.docs[0]["history"] == ["Open", "Brush"]
-    assert len(list(world.results.iterdir())) == 1
+    assert world.server.docs[0]["history"] == ["Open", "Canvas Size"]
+
+
+def test_guard_a_closed_document_gets_nothing(world):
+    open_nook(world)
+    world.server.psd_size = (712, 842)
+
+    def close():
+        world.server.add_document("holiday.jpg", 300, 300)
+        del world.server.docs[0]
+        world.server.active = 0
+
+    world.setup.fugue = SwitchingFugue(world.setup.fugue, close)
+    job = run_job(FILL, PROMPT, world.setup)
+    assert job.state is State.FAILED and job.code == "not_pasted" and job.saved_to
+    assert job.reason.startswith("Fugue's result is ready, but the picture was closed, so it was not pasted. ")
+    assert world.server.called("engine.execute:layer.copyToDocument") == []
+    assert world.server.names() == ["holiday.jpg"]
+
+
+def test_guard_with_nothing_left_open_says_the_picture_was_closed(world):
+    open_nook(world)
+    world.server.psd_size = (712, 842)
+    world.setup.fugue = SwitchingFugue(world.setup.fugue, lambda: world.server.docs.clear())
+    job = run_job(FILL, PROMPT, world.setup)
+    assert job.state is State.FAILED and job.code == "not_pasted"
+    assert job.reason.startswith("Fugue's result is ready, but the picture was closed, so it was not pasted. ")
 
 
 @pytest.mark.real_fugue
@@ -250,6 +299,8 @@ def test_guard_on_a_select_says_the_selection_is_as_it_was(world):
     world.setup.fugue = SwitchingOnActFugue(world.setup.fugue, switch)
     job = run_job(ACTIONS["select"], Params(prompt="the left flower pot"), world.setup)
     assert job.state is State.FAILED
-    assert "active document is now holiday.jpg" in job.reason and "Your selection is as it was." in job.reason
-    assert "pasted" not in job.reason
+    assert job.reason.startswith(
+        "Fugue's result is ready, but another picture is open in PhotoCraft, so your selection is as it was. "
+    )
+    assert "pasted" not in job.reason and job.code == "not_pasted"
     assert world.server.called("engine.execute:select.loadSelection") == []

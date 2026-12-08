@@ -485,20 +485,39 @@ def test_a_result_that_did_not_grow_changes_nothing(world):
     assert world.server.docs[0]["history"] == ["Open"] and world.server.names() == ["nook.jpg"]
 
 
-def test_an_edit_while_fugue_works_means_nothing_grows(world):
-    open_nook(world)
-    world.server.psd_size = (1280, 1024)
+def _during_export(world, during) -> None:
     original = world.setup.fugue.run
 
-    def edit_then_run(args, on_line=None):
+    def run(args, on_line=None):
         if args[:2] == ["canvas", "export"]:
-            world.server.edit(0, "Brush")
+            during()
         return original(args, on_line=on_line)
 
-    world.setup.fugue.run = edit_then_run
+    world.setup.fugue.run = run
+
+
+def test_an_edit_while_fugue_works_still_grows_in_one_step(world):
+    open_nook(world)
+    world.server.psd_size = (1280, 1024)
+    _during_export(world, lambda: world.server.edit(0, "Brush"))
     job = run_job(ACTIONS["expand"], Params(), world.setup)
-    assert job.state is State.FAILED and "edited while Fugue worked" in job.reason and job.saved_to
-    assert world.server.docs[0]["width"] == 1024 and world.server.docs[0]["history"] == ["Open", "Brush"]
+    assert job.state is State.DONE
+    assert world.server.docs[0]["width"] == 1280 and world.server.docs[0]["history"] == ["Open", "Brush", "Canvas Size"]
+
+
+def test_a_resize_while_fugue_works_means_nothing_grows(world):
+    open_nook(world)
+    world.server.psd_size = (1280, 1024)
+
+    def resize():
+        world.server.docs[0]["width"] = 900
+        world.server.edit(0, "Image Size")
+
+    _during_export(world, resize)
+    job = run_job(ACTIONS["expand"], Params(), world.setup)
+    assert job.state is State.FAILED and job.code == "not_pasted" and job.saved_to
+    assert job.reason.startswith("Fugue's result is ready, but the picture changed size, so it was not pasted. ")
+    assert world.server.docs[0]["width"] == 900 and world.server.docs[0]["history"] == ["Open", "Image Size"]
 
 
 # --- document
@@ -730,7 +749,7 @@ def test_without_json_each_result_says_what_happened(env, world, capsys):
 
 def test_one_step_is_told_from_two_even_when_the_history_is_full():
     def state(*history):
-        return DocState(0, "a", None, 1, tuple(history), 1, 1, None)
+        return DocState(0, "a", None, tuple(history), 1, 1, None)
 
     full = [f"step {n}" for n in range(50)]
     start = state(*full)

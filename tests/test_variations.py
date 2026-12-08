@@ -173,14 +173,32 @@ def test_fugue_making_fewer_variations_than_asked_fails_and_leaves_the_document_
     assert doc["history"] == ["Open"] and kept_jobs(world) == []
 
 
-def test_a_document_edited_while_fugue_worked_gets_nothing_and_keeps_no_job(world):
+def test_a_document_edited_while_fugue_worked_still_gets_the_variations_and_discard_keeps_the_edit(world):
     doc = open_nook(world)
     world.setup.fugue = DuringExport(
         world.setup.fugue, lambda: world.server.edit(0, "Brush") if len(doc["history"]) == 1 else None
     )
     job = run_job(FILL, Params(prompt="a fern", count=3), world.setup)
-    assert job.state is State.FAILED and "was edited while Fugue worked" in (job.reason or "")
-    assert doc["history"] == ["Open", "Brush"] and world.server.called("engine.execute:layer.copyToDocument") == []
+    assert job.state is State.DONE and len(job.variations) == 3
+    assert doc["history"][:2] == ["Open", "Brush"] and len(doc["history"]) == 3
+    world.variations().discard(job.id)
+    assert doc["history"] == ["Open", "Brush"]  # the job's step goes, the person's edit stays
+
+
+def test_a_document_resized_while_fugue_worked_gets_nothing_and_keeps_no_job(world):
+    doc = open_nook(world)
+
+    def resize():
+        if len(doc["history"]) == 1:
+            doc["width"] = 600
+            world.server.edit(0, "Canvas Size")
+
+    world.setup.fugue = DuringExport(world.setup.fugue, resize)
+    job = run_job(FILL, Params(prompt="a fern", count=3), world.setup)
+    assert job.state is State.FAILED and job.code == "not_pasted"
+    assert (job.reason or "").startswith("Fugue's result is ready, but the picture changed size, so it was not pasted.")
+    assert doc["history"] == ["Open", "Canvas Size"]
+    assert world.server.called("engine.execute:layer.copyToDocument") == []
     assert kept_jobs(world) == [] and not world.store.jobs.exists()
     assert len(list(world.results.iterdir())) == 1  # Fugue's result is kept as it is for a fill of one
 

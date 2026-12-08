@@ -28,6 +28,8 @@ from .variations import Record, Store
 # The `failed` line's code when Fugue finished but the document could not take the result (closed, another picture
 # active, or resized): a program tells "ready, not pasted" from "did not finish" by it, and offers `saved_to`.
 NOT_PASTED = "not_pasted"
+# The `failed` line's code when a door's run is refused because the person switched documents after the pick.
+DOCUMENT_CHANGED = "document_changed"
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,9 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         start = setup.pc.active()
         if start is None:
             raise Refused("No document is open in PhotoCraft.")
+        if params.document not in (None, start.key):
+            picked = str(params.document).partition(":")[2]
+            raise Refused(f"The active document is now {start.name}, not {picked}.", DOCUMENT_CHANGED)
         why = action.problems(params, start.selection is not None)
         if why:
             raise Refused(why)
@@ -131,7 +136,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             # The first sentence is the whole story (Fugue shows only it); a selection is loaded, not pasted.
             nothing = "your selection is as it was" if kind.selects else "it was not pasted"
             ready = f"Fugue's result is ready, but {moved}, so {nothing}."
-            raise Refused(f"{ready} Fugue's result is kept in {kept}.") from None
+            raise Refused(f"{ready} Fugue's result is kept in {kept}.", NOT_PASTED) from None
         job.timed("back", began)
         job.send(Event.HANDED_BACK)
     except Cancelled:
@@ -139,7 +144,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
     except (Refused, ControlError, FugueError) as error:
         # A select job that Fugue could not finish (nothing matched) changed nothing: the selection is as it was.
         job.send(Event.FAIL, f"{error} {kind.unchanged}".strip() if isinstance(error, FugueError) else str(error))
-        job.code = error.code if isinstance(error, FugueError) else NOT_PASTED if guard_hit else None
+        job.code = error.code if isinstance(error, (FugueError, Refused)) else None
     finally:
         _tidy(
             setup,

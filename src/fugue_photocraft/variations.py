@@ -25,7 +25,7 @@ from typing import Any
 
 from .control import ControlError
 from .job import Refused
-from .photocraft import PhotoCraft, in_variation_order, without_variation_suffix
+from .photocraft import PhotoCraft, document_id, in_variation_order, without_variation_suffix
 
 JOB_ID = re.compile(r"^[0-9a-f]{6}$")
 KEEP_FOR = 24 * 3600.0  # seconds a record and its files are kept when nobody ends the job
@@ -133,7 +133,7 @@ class Variations:
         document = record.document
         if state is None:
             raise Declined("No document is open in PhotoCraft.", MOVED)
-        if (state.index, state.name, state.path) != (document["index"], document["name"], document["path"]):
+        if state.id != document_id(document):
             raise Declined(
                 f"The active document is now {state.name}, not {document['name']}. Switch back to it.", MOVED
             )

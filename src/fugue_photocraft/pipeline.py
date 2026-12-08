@@ -28,6 +28,8 @@ from .variations import Record, Store
 # The `failed` line's code when Fugue finished but the document could not take the result (closed, another picture
 # active, or resized): a program tells "ready, not pasted" from "did not finish" by it, and offers `saved_to`.
 NOT_PASTED = "not_pasted"
+# The `failed` line's code when a door's run is refused because the person switched documents after the pick.
+DOCUMENT_CHANGED = "document_changed"
 
 
 @dataclass(frozen=True)
@@ -154,9 +156,6 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             setup.store.drop(job.id)
     return job
 
-
-# A door's run refused because the person switched documents after the pick: the one `run` refusal a program acts on.
-DOCUMENT_CHANGED = "document_changed"
 
 NO_SELECTION_OUT = "This Fugue cannot hand a selection back (`canvas act --selection-out` needs a newer one)."
 

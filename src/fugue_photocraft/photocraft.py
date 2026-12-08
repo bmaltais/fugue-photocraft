@@ -31,6 +31,16 @@ def without_variation_suffix(name: str) -> str:
     return VARIATION_SUFFIX.sub("", name)
 
 
+DocumentId = tuple[int, str, str | None]
+
+
+def document_id(entry: dict[str, Any]) -> DocumentId:
+    """Which document an entry of `session.inspect` (or a job's record of one) is: its tab's place, its name and its
+    file (None until saved). Every "is it still the same document" check compares these: a door's pick, the paste
+    guard and the variations' guard."""
+    return int(entry["index"]), str(entry["name"]), entry.get("path")
+
+
 def document_key(index: int, name: str) -> str:
     """A document as a door event names it and `run --document` takes it back: its tab's place and its name."""
     return f"{index}:{name}"
@@ -60,6 +70,10 @@ class DocState:
     @property
     def size(self) -> Box:
         return Box(0, 0, self.width, self.height)
+
+    @property
+    def id(self) -> DocumentId:
+        return self.index, self.name, self.path
 
     @property
     def key(self) -> str:
@@ -187,10 +201,10 @@ class PhotoCraft:
         """`origin` as it is now. Raises DocumentMoved unless it is still open where it was, at the same size, and
         (with `active`) the active document. Edits in it are fine: they cannot misplace a layer pasted by offset."""
         index, documents = self.documents()
-        here = next((d for d in documents if d["index"] == origin.index), None)
-        if here is None or (here["name"], here.get("path")) != (origin.name, origin.path):
-            open_ = any((d["name"], d.get("path")) == (origin.name, origin.path) for d in documents)
-            raise DocumentMoved(SWAPPED if open_ else CLOSED)
+        ids = [document_id(d) for d in documents]
+        if origin.id not in ids:
+            elsewhere = any(id_[1:] == origin.id[1:] for id_ in ids)  # its file, in another tab
+            raise DocumentMoved(SWAPPED if elsewhere else CLOSED)
         if active and index != origin.index:
             raise DocumentMoved(SWAPPED)
         now = self.inspect(origin.index)

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .control import CallRefused, ControlClient
-from .photocraft import document_key
+from .photocraft import DocumentId, document_id, document_key
 
 
 @dataclass(frozen=True)
@@ -188,13 +188,14 @@ class Look:
     def document(self) -> str:
         return document_key(self.index, self.name)
 
-    def same_document(self, other: Look) -> bool:
-        return (self.index, self.name, self.path) == (other.index, other.name, other.path)
+    @property
+    def id(self) -> DocumentId:
+        return self.index, self.name, self.path
 
     def new_door(self, before: Look) -> Door | None:
         """The door whose step is the one step recorded since `before`, in the same document, if any. A full history
         drops its oldest step as it grows."""
-        if not (self.same_document(before) and self.history) or self.can_redo or self.history == before.history:
+        if not (self.id == before.id and self.history) or self.can_redo or self.history == before.history:
             return None
         if self.history != (before.history + self.history[-1:])[-len(self.history) :]:
             return None
@@ -233,8 +234,8 @@ class Watcher:
             if entry is None:
                 return None
             last = self._last
-            key = (int(index), str(entry["name"]), entry.get("path"), int(entry["revision"]))
-            if last and key == (last.index, last.name, last.path, last.revision):
+            key = (*document_id(entry), int(entry["revision"]))
+            if last and key == (*last.id, last.revision):
                 return last
             info = self.client.execute("document.inspect", {"document": key[0]})
         except CallRefused:  # the document closed meanwhile, or a modal dialog is open
@@ -271,7 +272,7 @@ class Watcher:
         except CallRefused:  # a job runs or a dialog is open: nothing changed, and the no-op step may stay
             return True
         after = self._look()
-        if after and after.same_document(picked) and after.history == picked.history[:-1] and after.can_redo:
+        if after and after.id == picked.id and after.history == picked.history[:-1] and after.can_redo:
             self._last = after
             return True
         with contextlib.suppress(CallRefused):  # nothing to redo: a step the person made after the undo cleared it

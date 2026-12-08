@@ -365,7 +365,9 @@ def report(job: Job, action: Action, params: Params) -> int:
             print(variations_sentence(job) + f" ({steps})")
         else:
             result = RESULTS[action.result_for(params)]
-            handed = Handed(job.layer, job.document, tuple(job.documents), selected=job.selected)
+            handed = Handed(
+                job.layer, job.document, tuple(job.documents), selected=job.selected, hid_picture=action.hides_picture
+            )
             print(f"{result.done(handed)} ({steps})")
         return 0
     say(f"{job.state.value.capitalize()}: {job.reason}")

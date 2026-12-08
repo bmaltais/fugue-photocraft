@@ -170,6 +170,9 @@ class Action:
         "Picture"  # the handed-over picture's layer is named so; where Fugue changes it, it comes back by it
     )
     on_layer: bool = False  # Fugue's action works on a layer and wants `--layer`
+    # The result replaces the picture rather than covering part of it (Cutout): the layers it was made from are hidden
+    # in the same history step, so the background is gone at once and one undo brings it back.
+    hides_picture: bool = False
     document_name: str = ""  # the new document's name, for a result that is one: {name} and every input's name
     count_max: int = 1  # how many variations one run can make; 1 for an action that makes one result
     group: str = ""  # the name of the group several variations land in
@@ -365,6 +368,7 @@ ACTIONS: dict[str, Action] = {
             result="layer",
             base_name="Cutout",
             on_layer=True,
+            hides_picture=True,
         ),
         Action(  # Select by words: what is named becomes PhotoCraft's selection; a selection is the area to look in
             "select",

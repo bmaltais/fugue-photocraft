@@ -213,6 +213,37 @@ def test_cutout_with_no_selection_works_on_the_whole_picture(env, world, capsys)
     assert world.server.docs[0]["history"] == ["Open", "Copy layer"]
 
 
+def shown(doc):
+    return [(layer["name"], layer["visible"]) for layer in doc["layers"]]
+
+
+def test_a_cutout_hides_the_picture_under_it_and_one_undo_brings_it_back(world):
+    nook = world.server.docs[open_nook(world)]
+    world.server.docs[0]["layers"].insert(0, world.server._layer("Sky", "Pixel"))
+    world.server.docs[0]["layers"].insert(0, world.server._layer("Notes", "Pixel", visible=False))
+    world.server.psd_size = (1024, 1024)
+    world.server.psd_layers = [("Cutout", True)]
+    before = shown(nook)
+    job = run_job(ACTIONS["cutout"], Params(), world.setup)
+    assert job.state is State.DONE, job.reason
+    # The background is gone at once: the cut-out is the only layer shown, the picture is kept, hidden, under it.
+    assert shown(nook) == [("Cutout", True), ("Notes", False), ("Sky", False), ("Background", False)]
+    assert nook["history"] == ["Open", "Copy layer"]
+    world.server.press("edit.undo")
+    assert shown(nook) == before and nook["history"] == ["Open"]
+
+
+def test_a_cutout_that_photocraft_would_make_two_steps_is_undone_and_refused(world):
+    nook = world.server.docs[open_nook(world)]
+    world.server.coalesce = False
+    world.server.psd_size = (1024, 1024)
+    world.server.psd_layers = [("Cutout", True)]
+    job = run_job(ACTIONS["cutout"], Params(), world.setup)
+    assert job.state is State.FAILED and "two history steps" in job.reason
+    assert shown(nook) == [("Background", True)] and nook["history"] == ["Open"]
+    assert world.server.names() == ["nook.jpg"]
+
+
 def test_cutout_with_a_selection_hands_over_that_area_and_its_context(env, world, capsys):
     attach(env, world.server)
     open_nook(world, SELECTION)
@@ -752,6 +783,10 @@ def test_without_json_each_result_says_what_happened(env, world, capsys):
     world.server.psd_size = (1280, 1024)
     assert main(["run", "expand"]) == 0
     assert "the picture grew and one new layer holds the new area. Undo once" in capsys.readouterr().out
+    world.server.psd_size = (1280, 1024)
+    world.server.psd_layers = [("Cutout", True)]
+    assert main(["run", "cutout"]) == 0
+    assert "the subject is on a new layer and the picture under it is hidden. Undo once" in capsys.readouterr().out
     world.server.psd_size = (2048, 2048)
     assert main(["run", "upscale"]) == 0
     assert 'Done: "nook.jpg (upscaled 2x)" is open as a new document' in capsys.readouterr().out

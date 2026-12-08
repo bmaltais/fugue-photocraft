@@ -263,12 +263,16 @@ class PhotoCraft:
     def show_only(self, shown: int, hidden: list[int], key: str | None = None) -> None:
         """Show layer `shown` and hide `hidden`, in the active document. With the `key` of a history step, the
         visibility changes join that step instead of becoming steps of their own."""
-        for ids, visible in (([shown], True), (hidden, False)):
-            if ids:
-                params: dict[str, Any] = {"layers": ids, "visible": visible}
-                if key:
-                    params["coalesce"] = key
-                self.client.execute("layer.setProps", params)
+        self.set_visible([shown], True, key)
+        self.set_visible(hidden, False, key)
+
+    def set_visible(self, layers: list[int], visible: bool, key: str | None = None) -> None:
+        """Show or hide `layers` of the active document; with a `key`, as part of that history step."""
+        if layers:
+            params: dict[str, Any] = {"layers": layers, "visible": visible}
+            if key:
+                params["coalesce"] = key
+            self.client.execute("layer.setProps", params)
 
     def select_layer(self, layer: int) -> None:
         self.client.execute("layer.select", {"layers": [layer]})  # not a history step

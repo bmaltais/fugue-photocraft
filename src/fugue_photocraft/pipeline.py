@@ -116,6 +116,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
                 result=result,
                 offset=(box.x, box.y),
                 base=action.base_name,
+                hides_picture=action.hides_picture,
                 values=action.values(params),
                 key=f"fugue-photocraft-{tag}",
                 title=action.title(start.name, params) if action.document_name else "",

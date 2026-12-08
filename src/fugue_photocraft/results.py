@@ -2,6 +2,8 @@
 
 - `layer`: one new masked layer where the work was (a fill, a removal, a cutout). One history step. Several variations
   (Fugue's Count N) come as one group of masked layers, the first shown: still one `layer.copyToDocument`, one step.
+  A result that replaces the picture (a cutout) also hides the layers the picture was made from, in the same step
+  (a shared `coalesce` key), so the background is gone at once; two steps are undone and refused, as for `grow`.
 - `grow`: the document grows on one side, or to a shape on both (the picture held in the middle), and the new area,
   seam included, comes back as a layer (a growth in rounds, a big jump, comes as one pair of layers for each round).
   One history step: the resize and the paste share a `coalesce` key, which PhotoCraft joins into one step, so one
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from .control import ControlError
 from .job import Refused
@@ -36,6 +39,7 @@ class Back:
     values: Mapping[str, str]  # the action's inputs
     key: str  # a name for this job's history step
     title: str  # the name for a new document
+    hides_picture: bool = False  # the layers shown when the picture was handed over are hidden in the paste's step
     variations: int = 1  # how many variations Fugue made; more than 1 lands them in a group
     group: str = ""  # the group's name
     more: tuple[str, ...] = ()  # the results of variations 2 to N, for a kind that makes a document for each
@@ -60,6 +64,7 @@ class Handed:
     before: tuple[str, ...] = ()  # the document's history right before the paste (the person may have edited it)
     history: tuple[str, ...] = ()  # the document's history right after the paste
     selected: bool = False  # the result is the document's selection now
+    hid_picture: bool = False  # the layers the picture was made from are hidden: only the result shows
 
 
 def hand_back_layer(back: Back) -> Handed:
@@ -67,7 +72,9 @@ def hand_back_layer(back: Back) -> Handed:
     source = pc.open_result(back.result)
     rows = pc.result_layers(source, back.base)
     if back.variations == 1:
-        pc.check_unmoved(back.origin)
+        now = pc.check_unmoved(back.origin)
+        if back.hides_picture:
+            return _replace_picture(back, source, rows, now)
         pasted = pc.paste(back.origin, source, rows, back.offset)
         pc.finish_paste(back.origin)
         return Handed(layer=", ".join(pasted.names))
@@ -96,6 +103,27 @@ def hand_back_layer(back: Back) -> Handed:
         for index, row in enumerate(in_variation_order(inside), start=1)
     )
     return Handed(layer=back.group, group=pasted.ids[0], members=members, before=before, history=history)
+
+
+def _replace_picture(back: Back, source: int, rows: list[dict[str, Any]], now: DocState) -> Handed:
+    """Paste the result and hide every layer that was shown, as one history step: the picture the result was made from
+    is all of them merged, so the result alone is what the person sees. Nothing is deleted or rewritten."""
+    pc, origin = back.pc, back.origin
+    shown = [int(row["id"]) for row in pc.layers(origin.index) if not row.get("depth") and row.get("visible", True)]
+    pc.activate(origin.index)
+    names = pc.paste(origin, source, rows, back.offset, back.key).names
+    try:
+        pc.set_visible(shown, False, back.key)
+    except ControlError:
+        pc.undo(1)
+        raise
+    if not pc.inspect(origin.index).one_step_after(now):
+        pc.undo(2)
+        raise Refused(
+            "PhotoCraft kept the new layer and the hidden picture as two history steps, so nothing was changed."
+        )
+    pc.finish_paste(origin)
+    return Handed(layer=", ".join(names))
 
 
 def hand_back_grow(back: Back) -> Handed:
@@ -168,7 +196,11 @@ RESULTS: dict[str, ResultKind] = {
         True,
         False,
         hand_back_layer,
-        lambda _: "Done: one new layer with a mask. Undo once to remove it.",
+        lambda handed: (
+            "Done: the subject is on a new layer and the picture under it is hidden. Undo once to bring it back."
+            if handed.hid_picture
+            else "Done: one new layer with a mask. Undo once to remove it."
+        ),
     ),
     "grow": ResultKind(
         "psd",

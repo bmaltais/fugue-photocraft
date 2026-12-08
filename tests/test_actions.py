@@ -129,6 +129,8 @@ CONTRACT = [
             MODEL,
         ],
     ),
+    # The route marker for the person's own workflows (`run workflow`): an older Fugue has no words for it and hides it.
+    row(name="workflow", fugue_action="workflow", selection="optional", prompt="optional", count={"max": 4}),
 ]
 
 
@@ -983,3 +985,115 @@ def test_where_it_runs_is_passed_to_fugue_as_given_and_nothing_else():
     assert Placement().fugue_args() == [] and Placement(on="local").fugue_args() == ["--on", "local"]
     for name in ACTIONS:  # every action takes a place, whatever else it takes
         assert ACTIONS[name].fugue_args(Params(placement=Placement(on="gx10")))[-2:] == ["--on", "gx10"]
+
+
+# --- run workflow: one of the person's own Fugue workflows, its Action built from the flags
+
+
+def own(capsys, result, selection, *more):
+    return run(
+        capsys, "workflow", "--fugue-action", "my-flow", "--result", result, "--selection", selection, "--title", *more
+    )
+
+
+def test_the_workflow_marker_is_a_row_an_older_fugue_parses_and_hides():
+    marker = ACTIONS["workflow"].as_json()
+    # What Fugue's parseActions (photocraft_json.cpp) asks of every row, with words it knows.
+    assert isinstance(marker["name"], str) and marker["name"] and isinstance(marker["fugue_action"], str)
+    assert marker["fugue_action"] and isinstance(marker["seed"], bool) and marker["inputs"] == []
+    assert marker["selection"] in ("required", "optional", "none") and marker["prompt"] in (
+        "required",
+        "optional",
+        "none",
+    )
+    assert marker["result"] in ("layer", "grow", "document", "selection")
+
+
+def test_a_workflow_with_a_layer_result_runs_its_action_with_its_inputs(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    world.server.psd_size = (456, 586)
+    code, events = own(
+        capsys,
+        "layer",
+        "required",
+        "My fill",
+        "--prompt",
+        "a fern",
+        "--seed",
+        "3",
+        "--set",
+        "steps=20",
+        "--set",
+        "reference=/tmp/a=b.png",
+    )
+    assert code == 0 and events[-1]["layer"] == "Fill 1", events
+    args = acted(env)
+    assert args[2:4] == ["canvas-1", "my-flow"]
+    assert args[args.index("--prompt") + 1] == "a fern" and args[args.index("--seed") + 1] == "3"
+    sets = [args[i + 1] for i, arg in enumerate(args) if arg == "--set"]
+    assert sets == ["steps=20", "reference=/tmp/a=b.png"]  # as given, in order
+    assert args[args.index("--selection") + 1].endswith("-mask.png") and "--selection-out" not in args
+    assert len(world.server.called("engine.execute:image.crop")) == 1  # the selection and its context, as Fill's
+    assert world.server.docs[0]["history"] == ["Open", "Copy layer"]
+
+
+def test_workflow_variations_land_in_a_group_named_by_its_title(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    world.server.psd_size = (456, 586)
+    world.server.psd_layers = [(f"Fill 1 ({n} of 3)", True, n == 1) for n in (3, 2, 1)] + [("Picture", False)]
+    code, events = own(capsys, "layer", "required", "My fill", "--count", "3")
+    assert code == 0 and events[-1]["layer"] == "My fill" and len(events[-1]["variations"]) == 3
+    assert acted(env)[acted(env).index("--count") + 1] == "3"
+
+
+def test_a_workflow_with_a_document_result_opens_one_named_by_its_title(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    code, events = own(capsys, "document", "optional", " My {big} picture ")
+    assert code == 0 and events[-1]["document"] == "My {big} picture" and events[-1]["layer"] is None
+    args = acted(env)
+    assert args[3] == "my-flow" and "--selection" not in args and "--selection-out" not in args
+    assert world.server.docs[0]["history"] == ["Open"]  # the original is untouched
+
+
+def test_a_workflow_with_a_selection_result_hands_the_whole_picture_and_loads_the_mask(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    world.server.psd_size = (1024, 1024)
+    code, events = own(capsys, "selection", "optional", "My select")
+    assert code == 0 and events[-1]["selection"] is True
+    args = acted(env)
+    assert args[3] == "my-flow" and selected(args).endswith("-result.png") and "--selection" in args
+    assert world.server.called("engine.execute:image.crop") == []
+    assert world.server.docs[0]["history"] == ["Open", "Load Selection"]
+
+
+def test_a_workflow_that_makes_a_selection_makes_one(env, world, capsys):
+    attach(env, world.server)
+    open_nook(world, SELECTION)
+    code, events = own(capsys, "selection", "optional", "My select", "--count", "2")
+    assert code == 1 and "makes one result" in events[-1]["reason"] and calls_of(env) == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["--result", "grow", "--selection", "none"], "argument --result: invalid choice: 'grow'"),
+        (["--result", "layer", "--selection", "some"], "argument --selection: invalid choice: 'some'"),
+        (["--result", "layer", "--selection", "none", "--title", " "], "`run workflow` needs --title."),
+        (["--result", "layer"], "`run workflow` needs --selection."),
+        (["--set", "novalue"], "'novalue' is not NAME=VALUE"),
+    ],
+)
+def test_a_workflow_run_with_bad_flags_is_refused_in_words(env, capsys, argv, said):
+    with pytest.raises(SystemExit) as exited:
+        main(["run", "workflow", "--fugue-action", "my-flow", "--title", "x", *argv, "--json"])
+    assert exited.value.code == 2 and said in capsys.readouterr().err
+
+
+def test_the_workflow_flags_are_refused_on_a_fixed_action(capsys):
+    with pytest.raises(SystemExit) as exited:
+        main(["run", "fill", "--set", "steps=4"])
+    assert exited.value.code == 2 and "for `run workflow` only" in capsys.readouterr().err

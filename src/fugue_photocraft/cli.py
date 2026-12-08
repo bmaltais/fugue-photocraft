@@ -25,7 +25,7 @@ from . import doors as doors_module
 from . import fugue as fugue_module
 from . import session as session_module
 from . import status as status_module
-from .actions import ACTIONS, Action, Params, Placement
+from .actions import ACTIONS, NEEDS, WORKFLOW, WORKFLOW_RESULTS, Action, Params, Placement, workflow
 from .control import CallRefused, ControlError
 from .fugue import Fugue, FugueError
 from .job import Job, State
@@ -111,6 +111,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="the document a door was picked in, as its `door` event names it: refused unless it is the active one",
     )
     add_placement(run)
+    own = run.add_argument_group("run workflow", "one of the person's own Fugue workflows, as Fugue's panel offers it")
+    own.add_argument("--fugue-action", metavar="ID", help="the workflow to run, an id from `fugue canvas actions`")
+    own.add_argument("--result", choices=WORKFLOW_RESULTS, help="what the workflow makes in PhotoCraft")
+    own.add_argument("--selection", choices=NEEDS, help="what the workflow asks of the selection")
+    own.add_argument("--title", help="its name: of the group its variations land in, and of a document it makes")
+    own.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        type=name_value,
+        metavar="KEY=VALUE",
+        help="an input of the workflow, passed to `fugue canvas act --set` as it is",
+    )
     fill = commands.add_parser("fill", help="fill the active document's selection from a prompt (`run fill`)")
     fill.add_argument("--prompt", help="what to draw in the selection; left out, Fugue fills it from what is around it")
     fill.add_argument("--seed", type=int, help="the random seed (default: Fugue picks one)")
@@ -268,6 +281,12 @@ def cmd_actions(args: argparse.Namespace) -> int:
         print(json.dumps([action.as_json() for action in ACTIONS.values()]), flush=True)
         return 0
     for action in ACTIONS.values():
+        if action.name == WORKFLOW:
+            print(
+                f"{WORKFLOW}: one of your own Fugue workflows; --fugue-action ID --result {'|'.join(WORKFLOW_RESULTS)} "
+                f"--selection {'|'.join(NEEDS)} --title NAME [--set KEY=VALUE]..."
+            )
+            continue
         needs = [f"selection {action.selection}", f"prompt {action.prompt}"]
         needs += [
             f"{item.name} ({f'{item.bounds[0]} to {item.bounds[1]}' if item.bounds else '/'.join(item.choices)}, "
@@ -278,8 +297,31 @@ def cmd_actions(args: argparse.Namespace) -> int:
     return 0
 
 
+WORKFLOW_FLAGS = ("fugue_action", "result", "selection", "title")
+
+
+def workflow_problem(args: argparse.Namespace) -> str | None:
+    """Why `run`'s workflow flags do not stand, in words, or None."""
+    if getattr(args, "action", None) != WORKFLOW:
+        if any(getattr(args, flag, None) for flag in (*WORKFLOW_FLAGS, "set")):
+            return "--fugue-action, --result, --selection, --title and --set are for `run workflow` only."
+        return None
+    missing = [f"--{flag.replace('_', '-')}" for flag in WORKFLOW_FLAGS if not (getattr(args, flag) or "").strip()]
+    if missing:
+        return f"`run workflow` needs {', '.join(missing)}."
+    return None
+
+
+def action_of(args: argparse.Namespace) -> Action:
+    """The row to run, or for `run workflow` the Action its flags describe."""
+    name = getattr(args, "action", "fill")
+    if name != WORKFLOW:
+        return ACTIONS[name]
+    return workflow(args.fugue_action, args.result, args.selection, args.title.strip(), tuple(args.set))
+
+
 def cmd_run(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
-    action = ACTIONS[getattr(args, "action", "fill")]
+    action = action_of(args)
     params = Params(
         prompt=args.prompt,
         seed=args.seed,
@@ -455,7 +497,10 @@ def variation_sentence(answer: Mapping[str, Any]) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     ours, passthrough = split_passthrough(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(ours)
+    parser = build_parser()
+    args = parser.parse_args(ours)
+    if args.command == "run" and (why := workflow_problem(args)):
+        parser.error(why)
     environ = os.environ
     try:
         if args.command == "launch":

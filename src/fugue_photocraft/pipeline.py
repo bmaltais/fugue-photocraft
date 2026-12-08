@@ -25,6 +25,10 @@ from .previews import Previews
 from .results import RESULTS, Back, Handed
 from .variations import Record, Store
 
+# The `failed` line's code when Fugue finished but the document could not take the result (closed, another picture
+# active, or resized): a program tells "ready, not pasted" from "did not finish" by it, and offers `saved_to`.
+NOT_PASTED = "not_pasted"
+
 
 @dataclass(frozen=True)
 class Made:
@@ -99,8 +103,8 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
         setup.fugue.raise_if_cancelled()
         began = time.monotonic()
         try:
-            if kind.edits_origin:
-                _check_untouched(setup.pc, start)
+            if kind.edits_origin:  # before Fugue's result is opened, which makes it the active document
+                setup.pc.check_unmoved(start, active=True)
             back = Back(
                 pc=setup.pc,
                 origin=start,
@@ -124,9 +128,10 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
             guard_hit = True
             kept = _keep(setup.result_dir / result, setup.results, f"{tag}.{kind.extension}")
             job.saved_to = str(kept)
-            # A selection is loaded, not pasted: say what stayed as it was in that job's own words.
-            nothing = "Your selection is as it was." if kind.selects else "Nothing was pasted."
-            raise Refused(f"{moved} {nothing} Fugue's result is kept in {kept}.") from None
+            # The first sentence is the whole story (Fugue shows only it); a selection is loaded, not pasted.
+            nothing = "your selection is as it was" if kind.selects else "it was not pasted"
+            ready = f"Fugue's result is ready, but {moved}, so {nothing}."
+            raise Refused(f"{ready} Fugue's result is kept in {kept}.") from None
         job.timed("back", began)
         job.send(Event.HANDED_BACK)
     except Cancelled:
@@ -134,7 +139,7 @@ def run_job(action: Action, params: Params, setup: Setup) -> Job:
     except (Refused, ControlError, FugueError) as error:
         # A select job that Fugue could not finish (nothing matched) changed nothing: the selection is as it was.
         job.send(Event.FAIL, f"{error} {kind.unchanged}".strip() if isinstance(error, FugueError) else str(error))
-        job.code = error.code if isinstance(error, FugueError) else None
+        job.code = error.code if isinstance(error, FugueError) else NOT_PASTED if guard_hit else None
     finally:
         _tidy(
             setup,
@@ -260,7 +265,7 @@ def _keep_variations(
             action=action.name,
             group_name=action.group,
             document={"index": start.index, "name": start.name, "path": start.path},
-            before=list(start.history),
+            before=list(handed.before),
             history=list(handed.history),
             group=handed.group or 0,
             layers=layers,
@@ -276,16 +281,6 @@ def _keep_variations(
         for each in layers
     ]
     job.visible = 1
-
-
-def _check_untouched(pc: PhotoCraft, start: DocState) -> None:
-    """The guard: paste only where the job started, and only if nothing was done there meanwhile."""
-    now = pc.active()
-    if now is None:
-        raise DocumentMoved("No document is open in PhotoCraft any more.")
-    moved = now.moved_from(start)
-    if moved:
-        raise DocumentMoved(moved)
 
 
 def _keep(source: Path, folder: Path, name: str) -> Path:
